@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.67 — historical map metadata comparison safety
+
+- Guard absent map associations and tint values in the read-only Item Differenter before invoking their getters; preserve strict native identity comparison and meaningful mismatch categories.
+- Preserve raw historical map bytes, typed persistent metadata and quantity. Native synthetic 1.21.11-to-26.3 handoff exercises both Paper builds 176 and 194 and independent restart phases. The newer runtime may not expose the old tint; this does not establish lossless tint rollback.
+- No change to network transfer, storage, machine recipes, registered IDs, player items or persistent formats. No measured TPS/MSPT claim. #122 and #111 remain open.
+- Require all exact-revision compatibility, bytecode, native restart and immutable publication gates before distributing this version.
+
 ## 1.0.66 — fail-closed Item Differenter residual metadata diagnostics
 
 - Fix read-only Item Differenter GUI reporting `isSimilar: false | eq` when Bukkit's native metadata comparison finds a meaningful unknown item component not covered by the human-readable category list. Display `neq.unclassified-meta` while preserving all existing more specific mismatches.
