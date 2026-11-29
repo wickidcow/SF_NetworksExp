@@ -114,7 +114,10 @@ repositories {
     // not from an unavailable CodeMC mirror. Leave all other modules untouched.
     exclusiveContent {
         forRepository { maven("https://maven.enginehub.org/repo/") }
-        filter { includeModule("com.sk89q.worldguard", "worldguard-core") }
+        filter {
+            includeModule("com.sk89q.worldguard", "worldguard-core")
+            includeGroup("com.sk89q.worldguard.worldguard-libs")
+        }
     }
     maven("https://maven.enginehub.org/repo/")
     maven("https://repo.jeff-media.com/public")
