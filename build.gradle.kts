@@ -110,6 +110,12 @@ repositories {
     maven("https://repo.codemc.org/repository/maven-public/")
     maven("https://oss.sonatype.org/content/groups/public/")
     maven("https://repo.alessiodp.com/releases/")
+    // Resolve the existing WorldGuard Core coordinate from its declared upstream,
+    // not from an unavailable CodeMC mirror. Leave all other modules untouched.
+    exclusiveContent {
+        forRepository { maven("https://maven.enginehub.org/repo/") }
+        filter { includeModule("com.sk89q.worldguard", "worldguard-core") }
+    }
     maven("https://maven.enginehub.org/repo/")
     maven("https://repo.jeff-media.com/public")
 }
