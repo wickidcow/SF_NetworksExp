@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.68 — optional integration dependency modernization
+
+- Add the maintained loading notice with original contributor credit.
+- Compile against optional RoseStacker 1.5.42 via the exact official Modrinth release; route WorldGuard Core and its library group to EngineHub without changing versions.
+- Preserve existing item identities, transfers, recipes and storage formats. No RoseStacker-installed 26.3 runtime claim.
+- Require fresh three-core, native storage/restart and immutable publication checks.
+
 ## 1.0.67 — historical map metadata comparison safety
 
 - Guard absent map associations and tint values in the read-only Item Differenter before invoking their getters; preserve strict native identity comparison and meaningful mismatch categories.
