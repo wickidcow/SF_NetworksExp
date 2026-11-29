@@ -100,12 +100,25 @@ repositories {
     }
     maven("https://nexus.neetgames.com/repository/maven-public")
     maven("https://repo.bg-software.com/repository/api/")
-    maven("https://repo.rosewooddev.io/repository/public/")
+    // Official RoseStacker 1.5.42 Modrinth release; restrict routing to this artifact.
+    exclusiveContent {
+        forRepository { maven("https://api.modrinth.com/maven") }
+        filter { includeModule("maven.modrinth", "Bt25s2nb") }
+    }
     maven("https://hub.spigotmc.org/nexus/content/repositories/snapshots/")
     maven("https://s01.oss.sonatype.org/content/repositories/snapshots/")
     maven("https://repo.codemc.org/repository/maven-public/")
     maven("https://oss.sonatype.org/content/groups/public/")
     maven("https://repo.alessiodp.com/releases/")
+    // Resolve the existing WorldGuard Core coordinate from its declared upstream,
+    // not from an unavailable CodeMC mirror. Leave all other modules untouched.
+    exclusiveContent {
+        forRepository { maven("https://maven.enginehub.org/repo/") }
+        filter {
+            includeModule("com.sk89q.worldguard", "worldguard-core")
+            includeGroup("com.sk89q.worldguard.worldguard-libs")
+        }
+    }
     maven("https://maven.enginehub.org/repo/")
     maven("https://repo.jeff-media.com/public")
 }
@@ -137,7 +150,7 @@ dependencies {
     compileOnly("com.github.schntgaispock:SlimeHUD:1.2.7")
     compileOnly("com.bgsoftware:WildChestsAPI:2026.2")
     compileOnly("com.bgsoftware:WildStackerAPI:2026.2")
-    compileOnly("dev.rosewood:rosestacker:1.5.23")
+    compileOnly("maven.modrinth:Bt25s2nb:d0YeeOKd") // RoseStacker 1.5.42
     compileOnly("com.gmail.nossr50.mcMMO:mcMMO:2.3.000") {
         exclude("com.sk89q.worldedit", "worldedit-bukkit")
         exclude("com.sk89q.worldedit", "worldedit-core")
