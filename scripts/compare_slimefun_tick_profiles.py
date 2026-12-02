@@ -52,10 +52,11 @@ class Sample:
 def metric(value: str, name: str) -> float:
     found = MILLIS.fullmatch(value.strip())
     if not found:
-        raise ProfileError(f"Missing/invalid {name} time: {value!r}")
+        # Raw timing tokens can contain private world/block coordinates.
+        raise ProfileError(f"Missing/invalid {name} time")
     millis = float(found.group(1))
     if not math.isfinite(millis):
-        raise ProfileError(f"Non-finite {name} time: {value!r}")
+        raise ProfileError(f"Non-finite {name} time")
     return millis
 
 
@@ -96,7 +97,7 @@ def parse_profiles(content: str, item_id: str = "NTW_AUTO_CRAFTER") -> list[Samp
                        "total": "total", "p95": "p95", "max": "maximum"}.get(
                            name.strip().lower())
                 if key is None or key in fields:
-                    raise ProfileError(f"Sample {number}: unknown/duplicate field {name}")
+                    raise ProfileError(f"Sample {number}: unknown/duplicate timing field")
                 fields[key] = metric(value, key)
                 if key == "maximum":
                     coordinate = MAX_HOTSPOT.fullmatch(value)
