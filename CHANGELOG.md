@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.69 — metadata compatibility with native identity preservation
+
+- Replace the six Paper 26.3 metadata deprecations through a guarded public API bridge while retaining the Java 21 and Paper 1.21.11 floor. Preserve named fire tags versus equivalent direct sets; failed reads remain visible.
+- Retain meaningful legacy and fork map colors, original Item Differenter comparison order, and actual map rendering. Skip only the three inherited modern no-op color defaults; no item, PDC or serialized-data migration.
+- Include the post-1.0.68 malformed profiler-token diagnostic redaction without claiming a measured TPS/MSPT improvement.
+- Add native map writer/reader/render and exact typed-PDC/count restart evidence alongside positive old-runtime fire import, five named/direct damage-keyset cases, Quantum contents and manager checks. Both baseline and 26.3 builds now reject all deprecation/removal warnings.
+- Require fresh exact-source Legacy/United/Gugu, Java 21 packaging, Purpur 1.21.11 and Paper 26.3 builds 176/194, paired IE2 storage/restart, and immutable release verification. Distinct raw artifact: `SF_Networks1.0.69.jar`; existing v1.0.68 assets stay unchanged.
+
+Native fixtures verify the stated behavior on the tested runtimes. They do not establish lossless downgrade of a real world saved by a newer Minecraft version, connected-client rendering, broad Folia transaction safety, or live performance improvement. Keep #122 historical-world acceptance and #111 matched live profiler evidence explicit.
+
 ## 1.0.68 — optional integration dependency modernization
 
 - Add the maintained loading notice with original contributor credit.
