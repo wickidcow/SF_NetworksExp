@@ -78,6 +78,26 @@ def start_server(java: str, server: Path, work: Path, phase: str) -> int:
     return pid
 
 
+def require_nondefault_fire_evidence(work: Path, phase: str, expected: bytes | None = None) -> bytes:
+    """Reject a skipped positive check or a rewritten restart fixture independently."""
+    if phase not in ("seed", "verify") or (phase == "verify" and expected is None):
+        raise AssertionError("Positive fire evidence requires a seed and a separate verify phase")
+    marker = (f"NATIVE NONDEFAULT FIRE TAG PASS phase={phase}"
+              " material=DIAMOND_SWORD amount=1 positiveAfterCopy=true"
+              " cloneBinaryParity=true typedOwnerLedgerPayloadPreserved=true"
+              " nativeBytesUnchanged=true productionPredicateAndControls=true")
+    log = (work / f"{phase}-console.log").read_text(encoding="utf-8")
+    if log.count(marker) != 1:
+        raise AssertionError(f"Expected one complete positive nondefault fire result in {phase}")
+    fixture = work / "plugins/native-nondefault-fire-resistance-item.bin"
+    if not fixture.is_file() or not (0 < fixture.stat().st_size <= 1_048_576):
+        raise AssertionError("Missing/invalid native positive fire seed fixture")
+    actual = fixture.read_bytes()
+    if expected is not None and actual != expected:
+        raise AssertionError("Positive fire seed fixture changed across separate JVM verification")
+    return actual
+
+
 def main() -> None:
     if len(sys.argv) not in (5, 6, 7):
         raise SystemExit(
@@ -168,18 +188,36 @@ def main() -> None:
             "server": digest(server),
             "mojang_input": expected,
             "two_separate_processes": True,
+            "probe_source_sha256": digest(ROOT / "tests/runtime/QuantumRestartProbe.java"),
             "historical_map_1_21_11_sha256": digest(historical_map) if historical_map else None,
         }, indent=2) + "\n",
         encoding="utf-8",
     )
 
     seed_pid = start_server(java, server, work, "seed")
+    fire_seed = require_nondefault_fire_evidence(work, "seed")
     # Do not guess Paper's world-directory layout. The real persistence check
     # is loading the Slimefun record, inventory and physical block in the
     # second independent process, using this unchanged working directory.
     verify_pid = start_server(java, server, work, "verify")
     if seed_pid == verify_pid:
         raise SystemExit("Expected independent Java server processes")
+    require_nondefault_fire_evidence(work, "verify", fire_seed)
+    (work / "native-fire-evidence.json").write_text(
+        json.dumps({
+            "schema": 1,
+            "material": "DIAMOND_SWORD",
+            "amount": 1,
+            "positive_nondefault_fire_seed_and_restart": True,
+            "seed_pid": seed_pid,
+            "verify_pid": verify_pid,
+            "fixture_bytes": len(fire_seed),
+            "fixture_sha256": hashlib.sha256(fire_seed).hexdigest(),
+            "seed_fixture_unchanged": True,
+            "scope": "runtime-local synthetic item; not cross-version rollback",
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     print(
         f"PASS: Quantum Storage persisted data was recovered after full JVM restart "

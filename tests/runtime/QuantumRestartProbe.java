@@ -13,6 +13,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -63,6 +64,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
             try {
                 final String phase = Files.readString(phaseFile(), StandardCharsets.UTF_8).trim();
                 verifyNativeFireResistance(phase);
+                verifyNativeNondefaultFireResistance(phase);
                 verifyNativeNegativeDamageResistance(phase);
                 verifyNativeMapTint(phase);
                 verifyCrossVersionMapTint(phase);
@@ -141,6 +143,104 @@ public final class QuantumRestartProbe extends JavaPlugin {
         getLogger().info("NATIVE FIRE TAG OBSERVED phase=" + phase
             + " retainedAfterCopy=" + retained + " state=" + copiedState
             + " cloneBinaryRestartParity=true");
+    }
+
+    /**
+     * A positive override, separate from the existing netherite/default observation.
+     * ItemMeta describes component overrides: setting an item's existing default
+     * can disappear from that view without proving that nondefault data is lost.
+     * A diamond sword must retain explicit IS_FIRE and its exact native bytes.
+     */
+    @SuppressWarnings("deprecation")
+    private void verifyNativeNondefaultFireResistance(String phase) throws Exception {
+        final Path fixture = getDataFolder().toPath().getParent()
+            .resolve("native-nondefault-fire-resistance-item.bin");
+        final ItemStack original = new ItemStack(Material.DIAMOND_SWORD);
+        final ItemMeta meta = original.getItemMeta();
+        require(meta != null && !meta.hasDamageResistant(),
+            "Nondefault fire fixture must begin without a resistance override");
+        meta.setDamageResistant(DamageTypeTags.IS_FIRE);
+        meta.getPersistentDataContainer().set(ownerKey(), PersistentDataType.STRING, "native-nondefault-fire");
+        meta.getPersistentDataContainer().set(new NamespacedKey("networkstest", "fire_ledger"),
+            PersistentDataType.LONG, 7311123456L);
+        meta.getPersistentDataContainer().set(new NamespacedKey("networkstest", "fire_payload"),
+            PersistentDataType.BYTE_ARRAY, new byte[]{-1, 0, 42});
+        require(original.setItemMeta(meta), "Native diamond sword refused explicit fire metadata");
+        final byte[] bytes = original.serializeAsBytes();
+        requireNondefaultFireSnapshot(original, original, bytes, "setItemMeta");
+        requireNondefaultFireSnapshot(original, original.clone(), bytes, "clone");
+        requireNondefaultFireSnapshot(original, ItemStack.deserializeBytes(bytes), bytes, "binary roundtrip");
+
+        // Both controls retain the same material, amount and PDC. They must reach
+        // the real fire-resistance diagnostic, not an earlier metadata mismatch.
+        for (boolean nonFire : new boolean[]{false, true}) {
+            final ItemStack control = original.clone();
+            final ItemMeta controlMeta = control.getItemMeta();
+            require(controlMeta != null, "Nondefault resistance control lost ItemMeta");
+            controlMeta.setDamageResistant(nonFire ? DamageTypeTags.IS_EXPLOSION : null);
+            require(control.setItemMeta(controlMeta), "Native resistance control metadata was rejected");
+            final ItemMeta copied = control.getItemMeta();
+            require(copied != null && copied.hasDamageResistant() == nonFire,
+                "Native resistance control did not preserve its explicit presence/absence");
+            if (nonFire) {
+                require(Objects.equals(copied.getDamageResistant(), DamageTypeTags.IS_EXPLOSION),
+                    "Native non-fire control lost its explicit explosion tag");
+            }
+            require(!productionIsFireResistant(copied), "Non-fire/absent control was classified as fire");
+            final byte[] controlBytes = control.serializeAsBytes();
+            require(!original.isSimilar(control) && !control.isSimilar(original),
+                "Native item identity ignored a nondefault resistance change");
+            require("neq.fireresistant".equals(ItemDifferenter.calc(original, control))
+                    && "neq.fireresistant".equals(ItemDifferenter.calc(control, original)),
+                "Production fire diagnostic missed a positive-versus-control difference");
+            require(Arrays.equals(bytes, original.serializeAsBytes())
+                    && Arrays.equals(controlBytes, control.serializeAsBytes()),
+                "Fire-resistance diagnosis mutated original or control bytes");
+        }
+
+        if ("seed".equals(phase)) {
+            Files.write(fixture, bytes, StandardOpenOption.CREATE_NEW);
+        } else if ("verify".equals(phase)) {
+            require(Files.isRegularFile(fixture), "Positive fire fixture missing after clean JVM restart");
+            final byte[] saved = Files.readAllBytes(fixture);
+            require(saved.length > 0 && saved.length <= 1_048_576,
+                "Positive fire fixture is empty or unexpectedly large");
+            require(Arrays.equals(bytes, saved), "Fresh positive fixture differs across identical server JVMs");
+            requireNondefaultFireSnapshot(original, ItemStack.deserializeBytes(saved), saved, "separate JVM restart");
+            require(Arrays.equals(saved, Files.readAllBytes(fixture)), "Restart verification rewrote the seed fixture");
+        } else {
+            throw new AssertionError("Unknown nondefault fire phase: " + phase);
+        }
+        getLogger().info("NATIVE NONDEFAULT FIRE TAG PASS phase=" + phase
+            + " material=DIAMOND_SWORD amount=1 positiveAfterCopy=true"
+            + " cloneBinaryParity=true typedOwnerLedgerPayloadPreserved=true"
+            + " nativeBytesUnchanged=true productionPredicateAndControls=true");
+    }
+
+    private void requireNondefaultFireSnapshot(ItemStack original, ItemStack candidate,
+            byte[] expectedBytes, String stage) throws Exception {
+        require(candidate.getType() == Material.DIAMOND_SWORD && candidate.getAmount() == 1,
+            "Positive fire material/quantity changed during " + stage);
+        final ItemMeta meta = candidate.getItemMeta();
+        require(hasFireResistance(meta) && productionIsFireResistant(meta),
+            "Explicit nondefault IS_FIRE disappeared during " + stage);
+        require("native-nondefault-fire".equals(meta.getPersistentDataContainer()
+                .get(ownerKey(), PersistentDataType.STRING)),
+            "Positive fire typed STRING owner changed during " + stage);
+        require(Long.valueOf(7311123456L).equals(meta.getPersistentDataContainer()
+                .get(new NamespacedKey("networkstest", "fire_ledger"), PersistentDataType.LONG)),
+            "Positive fire typed LONG ledger changed during " + stage);
+        require(Arrays.equals(new byte[]{-1, 0, 42}, meta.getPersistentDataContainer()
+                .get(new NamespacedKey("networkstest", "fire_payload"), PersistentDataType.BYTE_ARRAY)),
+            "Positive fire typed BYTE_ARRAY payload changed during " + stage);
+        require(original.isSimilar(candidate) && candidate.isSimilar(original),
+            "Positive fire native clone identity changed during " + stage);
+        require("eq".equals(ItemDifferenter.calc(original, candidate))
+                && "eq".equals(ItemDifferenter.calc(candidate, original)),
+            "Production positive fire diagnostic changed during " + stage);
+        require(Arrays.equals(expectedBytes, candidate.serializeAsBytes())
+                && Arrays.equals(expectedBytes, original.serializeAsBytes()),
+            "Positive fire native bytes changed during " + stage);
     }
 
     /**
