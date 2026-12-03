@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check *real javac output* from the Java-25 Paper 26.3 source-compile lane.
 
-The six retained 26.3 deprecations are compatibility readers/writers for
-the supported 1.21.11 runtime floor. Do not silence or remove them without
-separate metadata-parity and old-item acceptance. Source grep is not evidence.
+The metadata bridge dispatches to the modern keyset reader and retains the
+legacy map implementation where meaningful. Both compilation lanes are
+strict; no production deprecation or removal warning is accepted.
 """
 from __future__ import annotations
 
@@ -17,24 +17,14 @@ DIAGNOSTIC = re.compile(
     r"src/main/java/(?P<path>[^\s:]+\.java):(?P<line>\d+): "
     r"warning: \[(?P<kind>deprecation|removal)\] (?P<message>.+)$"
 )
-DIFFERENTER = "com/ytdd9527/networksexpansion/implementation/machines/manual/ItemDifferenter.java"
-MAP_UTIL = "com/balugaq/netex/utils/MapUtil.java"
-
-# Use exact javac messages from the verified 26.3 build 176 API. Do not pin
-# source line numbers: harmless edits may shift a known call's physical line.
-KNOWN = Counter({
-    (DIFFERENTER, "deprecation", "getDamageResistant() in ItemMeta has been deprecated"): 1,
-    (DIFFERENTER, "deprecation", "hasColor() in MapMeta has been deprecated"): 2,
-    (DIFFERENTER, "deprecation", "getColor() in MapMeta has been deprecated"): 2,
-    (MAP_UTIL, "deprecation",
-     "setColor(@org.jetbrains.annotations.Nullable Color) in MapMeta has been deprecated"): 1,
-})
+KNOWN: Counter = Counter()
 
 
 def verify(log: Path, report: Path | None = None) -> Counter:
     observed: Counter = Counter()
     unparsed: list[str] = []
-    for line in log.read_text(encoding="utf-8").splitlines():
+    lines = log.read_text(encoding="utf-8").splitlines()
+    for line in lines:
         match = DIAGNOSTIC.search(line)
         if match:
             key = (match["path"], match["kind"], match["message"])
@@ -45,7 +35,9 @@ def verify(log: Path, report: Path | None = None) -> Counter:
 
     missing = KNOWN - observed
     extra = observed - KNOWN
-    passed = not missing and not extra and not unparsed
+    successful_compile = (any(line.strip() == "> Task :compileJava" for line in lines)
+                          and any(line.startswith("BUILD SUCCESSFUL in ") for line in lines))
+    passed = successful_compile and not missing and not extra and not unparsed
     def describe(counter: Counter) -> list[dict]:
         return [
             {"path": path, "category": category, "message": message, "count": count}
@@ -53,6 +45,7 @@ def verify(log: Path, report: Path | None = None) -> Counter:
         ]
     payload = {
         "passed": passed,
+        "successful_fresh_compile": successful_compile,
         "expected_count": sum(KNOWN.values()),
         "observed_count": sum(observed.values()),
         "known": describe(KNOWN),
@@ -66,9 +59,10 @@ def verify(log: Path, report: Path | None = None) -> Counter:
         report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if not passed:
         raise AssertionError(
-            "Paper 26.3 compiler deprecation contract changed; inspect actual javac output "
+            "Paper 26.3 compiler deprecation contract failed; inspect actual javac output "
             f"(missing={sum(missing.values())}, unexpected={sum(extra.values())}, "
-            f"unparsed={len(unparsed)}). Do not suppress historical metadata readers."
+            f"unparsed={len(unparsed)}, fresh_compile={successful_compile}). "
+            "Do not suppress or discard historical metadata."
         )
     print(f"Paper 26.3 source-compile deprecations: {sum(observed.values())} expected, "
           "zero unreviewed compiler diagnostics.")
