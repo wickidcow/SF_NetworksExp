@@ -18,6 +18,8 @@ import zipfile
 from pathlib import Path
 
 from crafter_manager_runtime_probe import SERVER_SHA256, digest
+from native_fire_forward_evidence import (read_forward_fire_source, require_forward_fire_evidence,
+                                          require_damage_keyset_evidence)
 
 ROOT = Path(__file__).resolve().parents[1]
 PAPER_26_3_SHA256 = "5fac0b6937b7aecea1b5b40e6a992f7b0802e4271413be35a6913d30df960784"
@@ -99,21 +101,26 @@ def require_nondefault_fire_evidence(work: Path, phase: str, expected: bytes | N
 
 
 def main() -> None:
-    if len(sys.argv) not in (5, 6, 7):
+    if len(sys.argv) not in (5, 8):
         raise SystemExit(
             "Usage: quantum_restart_runtime_probe.py "
             "<core.jar> <networks.jar> <server.jar> <new-work-dir> "
-            "[paper-26.3-build-metadata.json] [purpur-1.21.11-native-map.bin]"
+            "[paper-26.3-build-metadata.json purpur-1.21.11-native-map.bin purpur-positive-fire.bin]"
         )
     core, networks, server, work = [Path(p).resolve() for p in sys.argv[1:5]]
     metadata = Path(sys.argv[5]).resolve() if len(sys.argv) >= 6 else None
-    historical_map = Path(sys.argv[6]).resolve() if len(sys.argv) == 7 else None
+    historical_map = Path(sys.argv[6]).resolve() if len(sys.argv) == 8 else None
+    historical_fire = Path(sys.argv[7]).resolve() if len(sys.argv) == 8 else None
     if historical_map is not None:
         if not historical_map.is_file() or not (0 < historical_map.stat().st_size <= 1_048_576):
             raise SystemExit("Missing/invalid exact Purpur 1.21.11 native map fixture")
         if not metadata:
             raise SystemExit("Cross-version map input requires pinned Paper 26.3 metadata")
     version = check_inputs(server, metadata)
+    fire_source = None if historical_fire is None else read_forward_fire_source(
+        historical_fire, core_sha256=digest(core), networks_sha256=digest(networks),
+        probe_sha256=digest(ROOT / "tests/runtime/QuantumRestartProbe.java"),
+        server_sha256=SERVER_SHA256)
 
     work.mkdir(parents=True, exist_ok=False)
     java_home = Path(os.environ["JAVA_HOME"]) / "bin"
@@ -152,15 +159,20 @@ def main() -> None:
         # Read-only historical bytes supplied by the SAME CI run\x27s pinned Purpur job.
         # Never mutate the source snapshot or claim the native tint persists.
         shutil.copyfile(historical_map, plugins / "native-map-tint-from-1.21.11.bin")
+    if fire_source is not None:
+        (plugins / "native-nondefault-fire-from-1.21.11.bin").write_bytes(fire_source)
 
     classes = work / "restart-probe-classes"
     classpath = os.pathsep.join(
         map(str, [core, networks, *sorted((work / "libraries").rglob("*.jar"))])
     )
+    probe_sources = [ROOT / "tests/runtime/QuantumRestartProbe.java"]
+    if version == "26.3":
+        probe_sources.append(ROOT / "tests/runtime/DamageKeysetProbe26_3.java")
     subprocess.run(
         [javac, "--release", "25" if version == "26.3" else "21",
          "-cp", classpath, "-d", str(classes),
-         str(ROOT / "tests/runtime/QuantumRestartProbe.java")],
+         *map(str, probe_sources)],
         check=True,
     )
     with zipfile.ZipFile(plugins / "QuantumRestartProbe.jar", "w") as archive:
@@ -189,13 +201,18 @@ def main() -> None:
             "mojang_input": expected,
             "two_separate_processes": True,
             "probe_source_sha256": digest(ROOT / "tests/runtime/QuantumRestartProbe.java"),
+            "keyset_probe_source_sha256": digest(ROOT / "tests/runtime/DamageKeysetProbe26_3.java") if version == "26.3" else None,
             "historical_map_1_21_11_sha256": digest(historical_map) if historical_map else None,
+            "historical_fire_1_21_11_sha256": hashlib.sha256(fire_source).hexdigest() if fire_source else None,
         }, indent=2) + "\n",
         encoding="utf-8",
     )
 
     seed_pid = start_server(java, server, work, "seed")
     fire_seed = require_nondefault_fire_evidence(work, "seed")
+    forward_seed = None if historical_fire is None else require_forward_fire_evidence(
+        work, "seed", historical_fire, fire_source)
+    keyset_seed = require_damage_keyset_evidence(work, "seed") if version == "26.3" else None
     # Do not guess Paper's world-directory layout. The real persistence check
     # is loading the Slimefun record, inventory and physical block in the
     # second independent process, using this unchanged working directory.
@@ -203,6 +220,30 @@ def main() -> None:
     if seed_pid == verify_pid:
         raise SystemExit("Expected independent Java server processes")
     require_nondefault_fire_evidence(work, "verify", fire_seed)
+    if keyset_seed is not None:
+        require_damage_keyset_evidence(work, "verify", keyset_seed)
+        (work / "native-damage-keyset-evidence.json").write_text(
+            json.dumps({
+                "schema": 1, "cases": 5, "seed_pid": seed_pid, "verify_pid": verify_pid,
+                "legacy_named_only": True, "representation_preserved": True,
+                "seed_fixtures_unchanged": True,
+                "fixtures": {name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                             for name, data in sorted(keyset_seed.items())},
+                "scope": "native metadata/predicate characterization; not dropped-item damage immunity",
+            }, indent=2) + "\n", encoding="utf-8")
+    if historical_fire is not None:
+        require_forward_fire_evidence(work, "verify", historical_fire, fire_source, forward_seed)
+        (work / "native-fire-forward-evidence.json").write_text(
+            json.dumps({
+                "schema": 1, "source": "Purpur-1.21.11", "destination": "Paper-26.3",
+                "material": "DIAMOND_SWORD", "amount": 1,
+                "positive_forward_import_and_restart": True,
+                "seed_pid": seed_pid, "verify_pid": verify_pid,
+                "source_bytes": len(fire_source), "source_sha256": hashlib.sha256(fire_source).hexdigest(),
+                "imported_bytes": len(forward_seed), "imported_sha256": hashlib.sha256(forward_seed).hexdigest(),
+                "source_unchanged": True, "imported_seed_unchanged": True,
+                "scope": "synthetic forward import; not downgrade or historical-world rollback",
+            }, indent=2) + "\n", encoding="utf-8")
     (work / "native-fire-evidence.json").write_text(
         json.dumps({
             "schema": 1,
