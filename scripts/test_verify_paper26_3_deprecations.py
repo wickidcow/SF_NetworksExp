@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for the real-javac Paper 26.3 diagnostic contract."""
+"""Regression tests for the strict real-javac Paper 26.3 diagnostic contract."""
 from __future__ import annotations
 
 import json
@@ -7,9 +7,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from verify_paper26_3_deprecations import KNOWN, verify
+from verify_paper26_3_deprecations import verify
 
 SOURCE = "/home/runner/work/SF_NetworksExp/SF_NetworksExp/src/main/java/"
+DIFFERENTER = "com/ytdd9527/networksexpansion/implementation/machines/manual/ItemDifferenter.java"
+MAP_UTIL = "com/balugaq/netex/utils/MapUtil.java"
 
 
 class Paper263DeprecationContractTest(unittest.TestCase):
@@ -20,68 +22,62 @@ class Paper263DeprecationContractTest(unittest.TestCase):
         self.log = self.root / "javac.log"
         self.report = self.root / "report.json"
 
-    @staticmethod
-    def expected_lines():
-        return [
-            f"{SOURCE}{path}:42: warning: [{category}] {message}"
-            for (path, category, message), count in KNOWN.items()
-            for _ in range(count)
-        ]
-
-    def inspect(self, lines):
+    def inspect(self, lines, complete=True):
+        if complete:
+            lines = ["> Task :compileJava", *lines, "BUILD SUCCESSFUL in 8s"]
         self.log.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return verify(self.log, self.report)
 
-    def test_exact_six_compiler_diagnostics_pass_and_are_reported(self):
-        actual = self.inspect(self.expected_lines())
-        self.assertEqual(KNOWN, actual)
+    @staticmethod
+    def old_diagnostic(method="getDamageResistant()", file=DIFFERENTER):
+        return f"{SOURCE}{file}:42: warning: [deprecation] {method} in ItemMeta has been deprecated"
+
+    def test_fresh_zero_warning_compile_is_required_and_reported(self):
+        self.assertEqual(0, sum(self.inspect([]).values()))
         report = json.loads(self.report.read_text(encoding="utf-8"))
         self.assertTrue(report["passed"])
-        self.assertEqual(6, report["observed_count"])
-        self.assertEqual([], report["unexpected"])
+        self.assertTrue(report["successful_fresh_compile"])
+        self.assertEqual(0, report["expected_count"])
+        self.assertEqual(0, report["observed_count"])
 
-    def test_github_annotation_timestamp_prefix_is_accepted(self):
-        lines = ["2026-10-29T14:53:27Z ##[warning]" + line for line in self.expected_lines()]
-        self.assertEqual(6, sum(self.inspect(lines).values()))
+    def test_old_six_warning_contract_is_rejected(self):
+        lines = [self.old_diagnostic(), self.old_diagnostic("hasColor()"),
+                 self.old_diagnostic("hasColor()"), self.old_diagnostic("getColor()"),
+                 self.old_diagnostic("getColor()"), self.old_diagnostic("setColor(Color)", MAP_UTIL)]
+        with self.assertRaisesRegex(AssertionError, "unexpected=6"):
+            self.inspect(lines)
 
-    def test_moved_source_line_numbers_do_not_erase_valid_warning(self):
-        lines = [line.replace(":42:", ":470:") for line in self.expected_lines()]
-        self.assertEqual(6, sum(self.inspect(lines).values()))
-
-    def test_absent_warning_does_not_allow_a_false_green(self):
-        with self.assertRaisesRegex(AssertionError, "missing=1"):
-            self.inspect(self.expected_lines()[:-1])
-        self.assertFalse(json.loads(self.report.read_text(encoding="utf-8"))["passed"])
-
-    def test_new_warning_in_same_file_is_rejected(self):
-        new = self.expected_lines()[0].replace("getDamageResistant()", "getCustomModelData()")
+    def test_github_annotation_prefix_cannot_hide_a_warning(self):
         with self.assertRaisesRegex(AssertionError, "unexpected=1"):
-            self.inspect(self.expected_lines() + [new])
+            self.inspect(["2026-12-03T18:00:00Z ##[warning]" + self.old_diagnostic()])
 
-    def test_new_warning_in_another_owned_file_is_rejected(self):
-        new = self.expected_lines()[0].replace("ItemDifferenter.java", "AnotherMachine.java")
+    def test_changed_line_number_does_not_hide_a_warning(self):
         with self.assertRaisesRegex(AssertionError, "unexpected=1"):
-            self.inspect(self.expected_lines() + [new])
+            self.inspect([self.old_diagnostic().replace(":42:", ":470:")])
 
-    def test_duplicate_warning_beyond_known_count_is_rejected(self):
+    def test_warning_in_another_owned_file_is_rejected(self):
         with self.assertRaisesRegex(AssertionError, "unexpected=1"):
-            self.inspect(self.expected_lines() + self.expected_lines()[:1])
+            self.inspect([self.old_diagnostic(file="other/Compatibility.java")])
 
-    def test_removal_warning_is_never_mistaken_for_allowed_deprecation(self):
-        new = self.expected_lines()[0].replace("[deprecation]", "[removal]")
+    def test_removal_warning_is_rejected(self):
         with self.assertRaisesRegex(AssertionError, "unexpected=1"):
-            self.inspect(self.expected_lines() + [new])
+            self.inspect([self.old_diagnostic().replace("[deprecation]", "[removal]")])
 
-    def test_unparsed_production_deprecation_fails_closed(self):
-        new = SOURCE + "other/Test.java:42: warning: [deprecation]"
+    def test_unparsed_owned_warning_is_rejected(self):
         with self.assertRaisesRegex(AssertionError, "unparsed=1"):
-            self.inspect(self.expected_lines() + [new])
+            self.inspect([SOURCE + "other/Test.java:42: warning: [deprecation]"])
 
-    def test_nonproduction_notes_do_not_get_fabricated_as_owned_diagnostics(self):
-        self.assertEqual(6, sum(self.inspect(
-            self.expected_lines() + ["Note: Some input files use deprecated APIs.",
-                                     "warning: [deprecation] other dependency"]
-        ).values()))
+    def test_empty_log_is_not_a_successful_zero_warning_compile(self):
+        with self.assertRaisesRegex(AssertionError, "fresh_compile=False"):
+            self.inspect([], complete=False)
+
+    def test_cached_compile_is_not_a_fresh_production_compile(self):
+        with self.assertRaisesRegex(AssertionError, "fresh_compile=False"):
+            self.inspect(["> Task :compileJava UP-TO-DATE", "BUILD SUCCESSFUL in 1s"], complete=False)
+
+    def test_nonproduction_notes_are_not_fabricated_as_owned_diagnostics(self):
+        self.assertEqual(0, sum(self.inspect(["Note: test source uses deprecated APIs.",
+                                             "warning: [deprecation] other dependency"]).values()))
 
 
 if __name__ == "__main__":

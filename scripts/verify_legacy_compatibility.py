@@ -435,7 +435,7 @@ require("isFireResistant()" not in item_differenter
         and "getBasePotionData()" not in item_differenter
         and "StackUtils.IS_1_20_5" not in item_differenter
         and "StackUtils.IS_1_21" not in item_differenter
-        and "DamageTypeTags.IS_FIRE" in item_differenter
+        and "ItemMetadataCompatibility.isNamedFireResistant(meta)" in item_differenter
         and "hasCustomModelDataComponent()" in item_differenter
         and "sameCustomModelData(" in item_differenter
         and "getBasePotionType()" in item_differenter,

@@ -3,6 +3,7 @@ package com.ytdd9527.networksexpansion.implementation.machines.manual;
 import com.balugaq.netex.api.helpers.Icon;
 import com.ytdd9527.networksexpansion.implementation.ExpansionItems;
 import com.ytdd9527.networksexpansion.utils.TextUtil;
+import io.github.sefiraat.networks.compatibility.ItemMetadataCompatibility;
 import io.github.sefiraat.networks.network.NodeType;
 import io.github.sefiraat.networks.slimefun.network.NetworkObject;
 import io.github.sefiraat.networks.utils.StackUtils;
@@ -45,7 +46,6 @@ import org.bukkit.inventory.meta.SuspiciousStewMeta;
 import org.bukkit.inventory.meta.TropicalFishBucketMeta;
 import org.bukkit.inventory.meta.WritableBookMeta;
 import org.bukkit.inventory.meta.components.CustomModelDataComponent;
-import org.bukkit.tag.DamageTypeTags;
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.ParametersAreNonnullByDefault;
@@ -329,7 +329,7 @@ public class ItemDifferenter extends NetworkObject {
     }
 
     private static boolean isFireResistant(@NotNull ItemMeta meta) {
-        return meta.hasDamageResistant() && Objects.equals(meta.getDamageResistant(), DamageTypeTags.IS_FIRE);
+        return ItemMetadataCompatibility.isNamedFireResistant(meta);
     }
 
     static boolean sameCustomModelDataState(@NotNull ItemMeta first, @NotNull ItemMeta second) {
@@ -506,8 +506,8 @@ public class ItemDifferenter extends NetworkObject {
             if (instanceOne.hasMapView() != instanceTwo.hasMapView()) {
                 return "neq.map.view.has";
             }
-            final boolean firstHasColor = instanceOne.hasColor();
-            final boolean secondHasColor = instanceTwo.hasColor();
+            final boolean firstHasColor = ItemMetadataCompatibility.hasMapColor(instanceOne);
+            final boolean secondHasColor = ItemMetadataCompatibility.hasMapColor(instanceTwo);
             if (firstHasColor != secondHasColor) {
                 return "neq.map.color.has";
             }
@@ -517,9 +517,10 @@ public class ItemDifferenter extends NetworkObject {
                 && !Objects.equals(instanceOne.getMapView(), instanceTwo.getMapView())) {
                 return "neq.map.view.get";
             }
-            // Only query the deprecated tint when both metas report a tint.
+            // Only query a historical tint when both metas report one.
             if (firstHasColor
-                && !Objects.equals(instanceOne.getColor(), instanceTwo.getColor())) {
+                && !Objects.equals(ItemMetadataCompatibility.getMapColor(instanceOne),
+                    ItemMetadataCompatibility.getMapColor(instanceTwo))) {
                 return "neq.map.color.get";
             }
         }

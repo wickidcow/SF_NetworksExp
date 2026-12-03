@@ -20,6 +20,7 @@ from pathlib import Path
 from crafter_manager_runtime_probe import SERVER_SHA256, digest
 from native_fire_forward_evidence import (read_forward_fire_source, require_forward_fire_evidence,
                                           require_damage_keyset_evidence)
+from native_map_compatibility_evidence import require_map_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 PAPER_26_3_SHA256 = "c17450c3335aabd95e3e65524a4f945e979d7d79ee65a80b002d1a559c6d7bb3"
@@ -166,7 +167,7 @@ def main() -> None:
     classpath = os.pathsep.join(
         map(str, [core, networks, *sorted((work / "libraries").rglob("*.jar"))])
     )
-    probe_sources = [ROOT / "tests/runtime/QuantumRestartProbe.java"]
+    probe_sources = [ROOT / "tests/runtime/QuantumRestartProbe.java", ROOT / "tests/runtime/MetadataCompatibilityProbe.java"]
     if version == "26.3":
         probe_sources.append(ROOT / "tests/runtime/DamageKeysetProbe26_3.java")
     subprocess.run(
@@ -201,6 +202,7 @@ def main() -> None:
             "mojang_input": expected,
             "two_separate_processes": True,
             "probe_source_sha256": digest(ROOT / "tests/runtime/QuantumRestartProbe.java"),
+            "map_probe_source_sha256": digest(ROOT / "tests/runtime/MetadataCompatibilityProbe.java"),
             "keyset_probe_source_sha256": digest(ROOT / "tests/runtime/DamageKeysetProbe26_3.java") if version == "26.3" else None,
             "historical_map_1_21_11_sha256": digest(historical_map) if historical_map else None,
             "historical_fire_1_21_11_sha256": hashlib.sha256(fire_source).hexdigest() if fire_source else None,
@@ -210,6 +212,7 @@ def main() -> None:
 
     seed_pid = start_server(java, server, work, "seed")
     fire_seed = require_nondefault_fire_evidence(work, "seed")
+    map_seed = require_map_evidence(work, "seed")
     forward_seed = None if historical_fire is None else require_forward_fire_evidence(
         work, "seed", historical_fire, fire_source)
     keyset_seed = require_damage_keyset_evidence(work, "seed") if version == "26.3" else None
@@ -220,6 +223,17 @@ def main() -> None:
     if seed_pid == verify_pid:
         raise SystemExit("Expected independent Java server processes")
     require_nondefault_fire_evidence(work, "verify", fire_seed)
+    require_map_evidence(work, "verify", map_seed)
+    (work / "native-map-compatibility-evidence.json").write_text(
+        json.dumps({
+            "schema": 1, "cases": 3, "amount": 7,
+            "seed_pid": seed_pid, "verify_pid": verify_pid,
+            "baseline_tints_and_view_identity": True, "renderer_pixels_exact": True,
+            "typed_pdc_exact": True, "seed_fixtures_unchanged": True,
+            "fixtures": {name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                         for name, data in sorted(map_seed.items())},
+            "scope": "native map metadata and renderer callback; not connected-client or world-downgrade proof",
+        }, indent=2) + "\n", encoding="utf-8")
     if keyset_seed is not None:
         require_damage_keyset_evidence(work, "verify", keyset_seed)
         (work / "native-damage-keyset-evidence.json").write_text(

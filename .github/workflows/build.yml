@@ -50,9 +50,8 @@ jobs:
         run: bash scripts/download_jeg.sh
       - name: Compile Networks sources against Java 25 Paper 26.3 API
         shell: bash
-        # Paper 26.3 marks additional metadata APIs deprecated. Keep compiler
-        # warnings visible, but gate API compatibility on actual compile errors.
-        # The release's 1.21.11 build remains strict with -Werror.
+        # The bridge preserves the 1.21.11 metadata contract while using current
+        # API capabilities. Both baseline and 26.3 builds reject all warnings.
         run: |
           set -euo pipefail
           chmod +x gradlew
@@ -64,7 +63,7 @@ jobs:
             -PjegJar="$PWD/.ci/jeg/SF_JustEnoughGuide2.1.67.jar" \
             -PpaperApiVersion=26.3.build.176-stable \
             -Ppaper26_3Compile=true \
-            -PstrictDeprecation=false 2>&1 | tee .ci/paper-26.3-compile.log
+            -PstrictDeprecation=true 2>&1 | tee .ci/paper-26.3-compile.log
           python3 scripts/verify_paper26_3_deprecations.py \
             .ci/paper-26.3-compile.log --report .ci/paper-26.3-deprecations.json
       - name: Retain Paper 26.3 compiler diagnostics
@@ -133,6 +132,8 @@ jobs:
         run: python3 scripts/verify_legacy_compatibility.py
       - name: Test native fire and keyset evidence rejection controls
         run: python3 -m unittest discover -s scripts -p 'test_quantum_*_fire_evidence.py' -v
+      - name: Test native map and renderer evidence rejection controls
+        run: python3 -m unittest discover -s scripts -p 'test_native_map_compatibility_evidence.py' -v
       - name: Test fail-closed ticker profiler comparisons
         run: python3 -m unittest discover -s scripts -p 'test_compare_slimefun_tick_profiles.py'
       - name: Set up Java 21 for Networks
@@ -221,6 +222,8 @@ jobs:
           path: |
             build/purpur-1.21.11-restart/inputs.json
             build/purpur-1.21.11-restart/native-fire-evidence.json
+            build/purpur-1.21.11-restart/native-map-compatibility-evidence.json
+            build/purpur-1.21.11-restart/plugins/native-map-compatibility/
             build/purpur-1.21.11-restart/plugins/native-nondefault-fire-resistance-item.bin
             build/purpur-1.21.11-restart/seed-console.log
             build/purpur-1.21.11-restart/verify-console.log
@@ -324,6 +327,8 @@ jobs:
           path: |
             build/paper-26.3-restart/inputs.json
             build/paper-26.3-restart/native-fire-evidence.json
+            build/paper-26.3-restart/native-map-compatibility-evidence.json
+            build/paper-26.3-restart/plugins/native-map-compatibility/
             build/paper-26.3-restart/native-fire-forward-evidence.json
             build/paper-26.3-restart/native-damage-keyset-evidence.json
             build/paper-26.3-restart/plugins/native-nondefault-fire-from-1.21.11.bin
@@ -442,6 +447,8 @@ jobs:
             build/paper-26.3-194-runtime/plugins/crafter-display-result.txt
             build/paper-26.3-194-restart/inputs.json
             build/paper-26.3-194-restart/native-fire-evidence.json
+            build/paper-26.3-194-restart/native-map-compatibility-evidence.json
+            build/paper-26.3-194-restart/plugins/native-map-compatibility/
             build/paper-26.3-194-restart/native-fire-forward-evidence.json
             build/paper-26.3-194-restart/native-damage-keyset-evidence.json
             build/paper-26.3-194-restart/plugins/native-nondefault-fire-from-1.21.11.bin

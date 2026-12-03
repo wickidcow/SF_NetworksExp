@@ -72,6 +72,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 verifyNativeNegativeDamageResistance(phase);
                 verifyNativeMapTint(phase);
                 verifyCrossVersionMapTint(phase);
+                MetadataCompatibilityProbe.verify(this, phase);
                 verifyNativeVanillaCustomModels(phase);
                 verifyNativeHistoricalNameIdentity(phase);
                 if ("seed".equals(phase)) {

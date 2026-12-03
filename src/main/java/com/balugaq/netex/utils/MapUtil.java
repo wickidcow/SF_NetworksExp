@@ -1,6 +1,7 @@
 package com.balugaq.netex.utils;
 
 import io.github.bakedlibs.dough.collections.Pair;
+import io.github.sefiraat.networks.compatibility.ItemMetadataCompatibility;
 import lombok.experimental.UtilityClass;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -59,7 +60,7 @@ public class MapUtil {
             meta.setMapView(view);
             MAP_VIEWS.put(imagePath, view);
             meta.setScaling(true);
-            meta.setColor(org.bukkit.Color.GREEN);
+            ItemMetadataCompatibility.setMapColor(meta, org.bukkit.Color.GREEN);
             map.setItemMeta(meta);
             return view;
         }
