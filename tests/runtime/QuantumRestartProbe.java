@@ -10,6 +10,7 @@ import io.github.sefiraat.networks.slimefun.network.QuantumCacheLifecycle;
 import io.github.sefiraat.networks.utils.Keys;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.lang.reflect.Method;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import net.kyori.adventure.text.Component;
@@ -65,6 +67,8 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 final String phase = Files.readString(phaseFile(), StandardCharsets.UTF_8).trim();
                 verifyNativeFireResistance(phase);
                 verifyNativeNondefaultFireResistance(phase);
+                verifyForwardNondefaultFireResistance(phase);
+                verifyNativeDamageKeysets(phase);
                 verifyNativeNegativeDamageResistance(phase);
                 verifyNativeMapTint(phase);
                 verifyCrossVersionMapTint(phase);
@@ -171,6 +175,83 @@ public final class QuantumRestartProbe extends JavaPlugin {
         requireNondefaultFireSnapshot(original, original.clone(), bytes, "clone");
         requireNondefaultFireSnapshot(original, ItemStack.deserializeBytes(bytes), bytes, "binary roundtrip");
 
+        requireNondefaultFireControls(original, bytes);
+
+        if ("seed".equals(phase)) {
+            Files.write(fixture, bytes, StandardOpenOption.CREATE_NEW);
+        } else if ("verify".equals(phase)) {
+            require(Files.isRegularFile(fixture), "Positive fire fixture missing after clean JVM restart");
+            final byte[] saved = Files.readAllBytes(fixture);
+            require(saved.length > 0 && saved.length <= 1_048_576,
+                "Positive fire fixture is empty or unexpectedly large");
+            require(Arrays.equals(bytes, saved), "Fresh positive fixture differs across identical server JVMs");
+            requireNondefaultFireSnapshot(original, ItemStack.deserializeBytes(saved), saved, "separate JVM restart");
+            require(Arrays.equals(saved, Files.readAllBytes(fixture)), "Restart verification rewrote the seed fixture");
+        } else {
+            throw new AssertionError("Unknown nondefault fire phase: " + phase);
+        }
+        getLogger().info("NATIVE NONDEFAULT FIRE TAG PASS phase=" + phase
+            + " material=DIAMOND_SWORD amount=1 positiveAfterCopy=true"
+            + " cloneBinaryParity=true typedOwnerLedgerPayloadPreserved=true"
+            + " nativeBytesUnchanged=true productionPredicateAndControls=true");
+    }
+
+    /** Forward-import the same run's actual 1.21.11 bytes without rewriting that input. */
+    private void verifyForwardNondefaultFireResistance(String phase) throws Exception {
+        if (!"26.3".equals(Bukkit.getMinecraftVersion())) return;
+        final Path directory = getDataFolder().toPath().getParent();
+        final Path source = directory.resolve("native-nondefault-fire-from-1.21.11.bin");
+        final Path importedSeed = directory.resolve("native-fire-forward-imported-item.bin");
+        require(Files.isRegularFile(source), "Same-run Purpur positive fire input is missing");
+        final byte[] sourceBytes = Files.readAllBytes(source);
+        require(sourceBytes.length > 0 && sourceBytes.length <= 1_048_576,
+            "Historical positive fire input is empty or unexpectedly large");
+        final ItemStack imported = ItemStack.deserializeBytes(sourceBytes);
+        // Different DataVersions may legitimately serialize differently. Preserve
+        // the original input and compare exact bytes within the destination JVMs.
+        final byte[] importedBytes = imported.serializeAsBytes();
+        requireNondefaultFireSnapshot(imported, imported, importedBytes, "forward import");
+        requireNondefaultFireSnapshot(imported, imported.clone(), importedBytes, "forward import clone");
+        requireNondefaultFireSnapshot(imported, ItemStack.deserializeBytes(importedBytes),
+            importedBytes, "forward import binary roundtrip");
+        requireNondefaultFireControls(imported, importedBytes);
+
+        if ("seed".equals(phase)) {
+            Files.write(importedSeed, importedBytes, StandardOpenOption.CREATE_NEW);
+        } else if ("verify".equals(phase)) {
+            require(Files.isRegularFile(importedSeed), "Forward-import seed missing after clean JVM restart");
+            final byte[] saved = Files.readAllBytes(importedSeed);
+            require(saved.length > 0 && saved.length <= 1_048_576
+                    && Arrays.equals(importedBytes, saved),
+                "Repeated forward import changed the destination native bytes");
+            final ItemStack restored = ItemStack.deserializeBytes(saved);
+            requireNondefaultFireSnapshot(imported, restored, saved, "forward-import separate JVM restart");
+            requireNondefaultFireControls(restored, saved);
+            require(Arrays.equals(saved, Files.readAllBytes(importedSeed)),
+                "Forward-import restart verification rewrote its seed bytes");
+        } else {
+            throw new AssertionError("Unknown forward fire phase: " + phase);
+        }
+        require(Arrays.equals(sourceBytes, Files.readAllBytes(source)),
+            "Forward-import diagnostics rewrote the historical input");
+        getLogger().info("NATIVE FORWARD FIRE TAG PASS phase=" + phase
+            + " source=Purpur-1.21.11 destination=Paper-26.3 material=DIAMOND_SWORD amount=1"
+            + " positiveRetained=true typedOwnerLedgerPayloadPreserved=true cloneBinaryParity=true"
+            + " sourceBytesUnchanged=true productionPredicateAndControls=true");
+    }
+
+    private void verifyNativeDamageKeysets(String phase) throws Exception {
+        if (!"26.3".equals(Bukkit.getMinecraftVersion())) return;
+        try {
+            Class.forName("networksprobe.DamageKeysetProbe26_3")
+                .getMethod("verify", JavaPlugin.class, String.class).invoke(null, this, phase);
+        } catch (InvocationTargetException failure) {
+            throw new AssertionError("Native 26.3 keyset fixture failed", failure.getCause());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requireNondefaultFireControls(ItemStack original, byte[] bytes) throws Exception {
         // Both controls retain the same material, amount and PDC. They must reach
         // the real fire-resistance diagnostic, not an earlier metadata mismatch.
         for (boolean nonFire : new boolean[]{false, true}) {
@@ -197,24 +278,6 @@ public final class QuantumRestartProbe extends JavaPlugin {
                     && Arrays.equals(controlBytes, control.serializeAsBytes()),
                 "Fire-resistance diagnosis mutated original or control bytes");
         }
-
-        if ("seed".equals(phase)) {
-            Files.write(fixture, bytes, StandardOpenOption.CREATE_NEW);
-        } else if ("verify".equals(phase)) {
-            require(Files.isRegularFile(fixture), "Positive fire fixture missing after clean JVM restart");
-            final byte[] saved = Files.readAllBytes(fixture);
-            require(saved.length > 0 && saved.length <= 1_048_576,
-                "Positive fire fixture is empty or unexpectedly large");
-            require(Arrays.equals(bytes, saved), "Fresh positive fixture differs across identical server JVMs");
-            requireNondefaultFireSnapshot(original, ItemStack.deserializeBytes(saved), saved, "separate JVM restart");
-            require(Arrays.equals(saved, Files.readAllBytes(fixture)), "Restart verification rewrote the seed fixture");
-        } else {
-            throw new AssertionError("Unknown nondefault fire phase: " + phase);
-        }
-        getLogger().info("NATIVE NONDEFAULT FIRE TAG PASS phase=" + phase
-            + " material=DIAMOND_SWORD amount=1 positiveAfterCopy=true"
-            + " cloneBinaryParity=true typedOwnerLedgerPayloadPreserved=true"
-            + " nativeBytesUnchanged=true productionPredicateAndControls=true");
     }
 
     private void requireNondefaultFireSnapshot(ItemStack original, ItemStack candidate,
@@ -224,6 +287,9 @@ public final class QuantumRestartProbe extends JavaPlugin {
         final ItemMeta meta = candidate.getItemMeta();
         require(hasFireResistance(meta) && productionIsFireResistant(meta),
             "Explicit nondefault IS_FIRE disappeared during " + stage);
+        require(meta.getPersistentDataContainer().getKeys().equals(Set.of(ownerKey(),
+                new NamespacedKey("networkstest", "fire_ledger"), new NamespacedKey("networkstest", "fire_payload"))),
+            "Positive fire typed PDC key set changed during " + stage);
         require("native-nondefault-fire".equals(meta.getPersistentDataContainer()
                 .get(ownerKey(), PersistentDataType.STRING)),
             "Positive fire typed STRING owner changed during " + stage);

@@ -131,8 +131,8 @@ jobs:
           fi
       - name: Verify Networks source contract
         run: python3 scripts/verify_legacy_compatibility.py
-      - name: Test positive native fire evidence rejection controls
-        run: python3 -m unittest discover -s scripts -p 'test_quantum_positive_fire_evidence.py' -v
+      - name: Test native fire and keyset evidence rejection controls
+        run: python3 -m unittest discover -s scripts -p 'test_quantum_*_fire_evidence.py' -v
       - name: Test fail-closed ticker profiler comparisons
         run: python3 -m unittest discover -s scripts -p 'test_compare_slimefun_tick_profiles.py'
       - name: Set up Java 21 for Networks
@@ -262,7 +262,7 @@ jobs:
         with:
           name: ${{ env.OUTPUT_NAME }}
           path: .ci/networks-candidate
-      - name: Load historical native Purpur 1.21.11 map bytes from this same CI run
+      - name: Load native Purpur 1.21.11 metadata fixtures from this same CI run
         uses: actions/download-artifact@v8
         with:
           name: networks-purpur-1-21-11-quantum-restart
@@ -314,7 +314,8 @@ jobs:
             .ci/paper-26.3-176.jar \
             build/paper-26.3-restart \
             .ci/paper-26.3-176.json \
-            .ci/purpur-map-1.21.11/plugins/native-map-tint-item.bin
+            .ci/purpur-map-1.21.11/plugins/native-map-tint-item.bin \
+            .ci/purpur-map-1.21.11/plugins/native-nondefault-fire-resistance-item.bin
       - name: Retain persisted Quantum restart evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -323,6 +324,11 @@ jobs:
           path: |
             build/paper-26.3-restart/inputs.json
             build/paper-26.3-restart/native-fire-evidence.json
+            build/paper-26.3-restart/native-fire-forward-evidence.json
+            build/paper-26.3-restart/native-damage-keyset-evidence.json
+            build/paper-26.3-restart/plugins/native-nondefault-fire-from-1.21.11.bin
+            build/paper-26.3-restart/plugins/native-fire-forward-imported-item.bin
+            build/paper-26.3-restart/plugins/native-damage-keysets/
             build/paper-26.3-restart/plugins/native-nondefault-fire-resistance-item.bin
             build/paper-26.3-restart/patch.log
             build/paper-26.3-restart/seed-console.log
@@ -366,7 +372,7 @@ jobs:
         with:
           name: ${{ env.OUTPUT_NAME }}
           path: .ci/networks-candidate
-      - name: Load historical native Purpur 1.21.11 map bytes from this same CI run
+      - name: Load native Purpur 1.21.11 metadata fixtures from this same CI run
         uses: actions/download-artifact@v8
         with:
           name: networks-purpur-1-21-11-quantum-restart
@@ -421,7 +427,8 @@ jobs:
             .ci/paper-26.3-194.jar \
             build/paper-26.3-194-restart \
             .ci/paper-26.3-194.json \
-            .ci/purpur-map-1.21.11/plugins/native-map-tint-item.bin
+            .ci/purpur-map-1.21.11/plugins/native-map-tint-item.bin \
+            .ci/purpur-map-1.21.11/plugins/native-nondefault-fire-resistance-item.bin
       - name: Retain native Paper 194 restart and manager evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -435,6 +442,11 @@ jobs:
             build/paper-26.3-194-runtime/plugins/crafter-display-result.txt
             build/paper-26.3-194-restart/inputs.json
             build/paper-26.3-194-restart/native-fire-evidence.json
+            build/paper-26.3-194-restart/native-fire-forward-evidence.json
+            build/paper-26.3-194-restart/native-damage-keyset-evidence.json
+            build/paper-26.3-194-restart/plugins/native-nondefault-fire-from-1.21.11.bin
+            build/paper-26.3-194-restart/plugins/native-fire-forward-imported-item.bin
+            build/paper-26.3-194-restart/plugins/native-damage-keysets/
             build/paper-26.3-194-restart/plugins/native-nondefault-fire-resistance-item.bin
             build/paper-26.3-194-restart/patch.log
             build/paper-26.3-194-restart/seed-console.log
