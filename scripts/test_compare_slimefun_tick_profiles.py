@@ -154,6 +154,35 @@ class TickerProfileComparisonTests(unittest.TestCase):
         self.assertEqual(2, len(report["after"]))
         self.assertEqual(1, report["before"][0]["samples"])
 
+    def test_cli_rejects_bad_timings_without_echoing_private_coordinates(self):
+        valid = snapshot()
+        cases = (
+            (valid.replace("2.21ms", "badms"), "Missing/invalid maximum time"),
+            (valid.replace("2.21ms", "9" * 400 + "ms"), "Non-finite maximum time"),
+            (valid.replace("Max:", "private-world 111,22,333:"),
+             "unknown/duplicate timing field"),
+        )
+        with TemporaryDirectory() as temporary:
+            before = Path(temporary) / "before.log"
+            after = Path(temporary) / "after.log"
+            before.write_text(valid * 3, encoding="utf-8")
+            for bad, message in cases:
+                for opt_in in (False, True):
+                    with self.subTest(message=message, opt_in=opt_in):
+                        after.write_text(bad * 3, encoding="utf-8")
+                        stdout, stderr = StringIO(), StringIO()
+                        argv = ["--before", str(before), "--after", str(after), "--json"]
+                        if opt_in:
+                            argv.append("--include-hotspots")
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            code = main(argv)
+                        self.assertEqual(2, code)
+                        self.assertEqual("", stdout.getvalue())
+                        self.assertIn(message, stderr.getvalue())
+                        self.assertNotIn("-1300,63,801", stderr.getvalue())
+                        self.assertNotIn("private-world", stderr.getvalue())
+                        self.assertNotIn("111,22,333", stderr.getvalue())
+
     def test_cli_never_prints_coordinates_without_explicit_opt_in(self):
         with TemporaryDirectory() as temporary:
             before = Path(temporary) / "before.log"
