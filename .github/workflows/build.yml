@@ -131,6 +131,8 @@ jobs:
           fi
       - name: Verify Networks source contract
         run: python3 scripts/verify_legacy_compatibility.py
+      - name: Test positive native fire evidence rejection controls
+        run: python3 -m unittest discover -s scripts -p 'test_quantum_positive_fire_evidence.py' -v
       - name: Test fail-closed ticker profiler comparisons
         run: python3 -m unittest discover -s scripts -p 'test_compare_slimefun_tick_profiles.py'
       - name: Set up Java 21 for Networks
@@ -218,6 +220,8 @@ jobs:
           name: networks-purpur-1-21-11-quantum-restart
           path: |
             build/purpur-1.21.11-restart/inputs.json
+            build/purpur-1.21.11-restart/native-fire-evidence.json
+            build/purpur-1.21.11-restart/plugins/native-nondefault-fire-resistance-item.bin
             build/purpur-1.21.11-restart/seed-console.log
             build/purpur-1.21.11-restart/verify-console.log
             build/purpur-1.21.11-restart/seed-result.txt
@@ -318,6 +322,8 @@ jobs:
           name: networks-paper-26-3-quantum-restart
           path: |
             build/paper-26.3-restart/inputs.json
+            build/paper-26.3-restart/native-fire-evidence.json
+            build/paper-26.3-restart/plugins/native-nondefault-fire-resistance-item.bin
             build/paper-26.3-restart/patch.log
             build/paper-26.3-restart/seed-console.log
             build/paper-26.3-restart/verify-console.log
@@ -428,6 +434,8 @@ jobs:
             build/paper-26.3-194-runtime/patch.log
             build/paper-26.3-194-runtime/plugins/crafter-display-result.txt
             build/paper-26.3-194-restart/inputs.json
+            build/paper-26.3-194-restart/native-fire-evidence.json
+            build/paper-26.3-194-restart/plugins/native-nondefault-fire-resistance-item.bin
             build/paper-26.3-194-restart/patch.log
             build/paper-26.3-194-restart/seed-console.log
             build/paper-26.3-194-restart/verify-console.log
