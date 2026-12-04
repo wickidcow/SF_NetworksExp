@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.70 — newer Paper test API compatibility
+
+- Repair the deliberately malformed metadata API test fixture so it still verifies rejection without declaring an incompatible override of Paper 26.3's real `ItemMeta` method. Preserve the production bridge and its refusal to fall back to the legacy reader for an invalid modern return type.
+- Add an exact Paper 26.3 build 273 `compileJava`/`compileTestJava` gate alongside the existing build 176 production gate. Continue running the actual MockBukkit tests on the Paper 1.21.11 baseline.
+- Give the merged test and CI repair a distinct official source identity for source-pinned addon builds: `SF_Networks1.0.70.jar`. Existing v1.0.69 tags and assets remain immutable.
+- Require fresh versioned-source three-core compatibility, Java 21 packaging, strict production compilation, and Purpur/Paper native restart checks. Verify the published source and downloaded raw JAR before fresh paired-storage and canonical bundle validation for Slimefun Legacy v84.
+
+This release changes test compatibility and release metadata; production item handling, IDs, recipes, transfer budgets, saved quantities and persistence formats retain the 1.0.69 implementation. The earlier repair's passing tests do not substitute for this versioned source's release gates. Historical-world acceptance in #122 and matched live profiler evidence in #111 remain open.
+
 ## 1.0.69 — metadata compatibility with native identity preservation
 
 - Replace the six Paper 26.3 metadata deprecations through a guarded public API bridge while retaining the Java 21 and Paper 1.21.11 floor. Preserve named fire tags versus equivalent direct sets; failed reads remain visible.
