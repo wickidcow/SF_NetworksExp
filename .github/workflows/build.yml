@@ -66,6 +66,18 @@ jobs:
             -PstrictDeprecation=true 2>&1 | tee .ci/paper-26.3-compile.log
           python3 scripts/verify_paper26_3_deprecations.py \
             .ci/paper-26.3-compile.log --report .ci/paper-26.3-deprecations.json
+      - name: Compile test fixtures against the current Paper 26.3 API
+        shell: bash
+        # Keep the real MockBukkit tests on the minimum API; this lane also
+        # compiles their source against the exact newer API used by core CI.
+        run: |
+          set -euo pipefail
+          ./gradlew clean compileJava compileTestJava --no-daemon --console=plain \
+            -PslimefunCoreJar="$PWD/.ci/release-core/Slimefun-Legacy-Core.jar" \
+            -PjegJar="$PWD/.ci/jeg/SF_JustEnoughGuide2.1.67.jar" \
+            -PpaperApiVersion=26.3.build.273-stable \
+            -Ppaper26_3Compile=true \
+            -PstrictDeprecation=true 2>&1 | tee .ci/paper-26.3-test-compile.log
       - name: Retain Paper 26.3 compiler diagnostics
         if: always()
         uses: actions/upload-artifact@v7
@@ -74,6 +86,7 @@ jobs:
           path: |
             .ci/paper-26.3-compile.log
             .ci/paper-26.3-deprecations.json
+            .ci/paper-26.3-test-compile.log
           if-no-files-found: warn
           retention-days: 14
 

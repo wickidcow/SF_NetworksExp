@@ -3,6 +3,7 @@ package io.github.sefiraat.networks.compatibility;
 import io.papermc.paper.registry.keys.tags.DamageTypeTagKeys;
 import io.papermc.paper.registry.set.RegistryKeySet;
 import io.papermc.paper.registry.tag.Tag;
+import java.lang.reflect.InvocationTargetException;
 import org.bukkit.Color;
 import org.bukkit.damage.DamageType;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -21,8 +22,12 @@ class ItemMetadataCompatibilityTest {
         RegistryKeySet<DamageType> getDamageResistantTypes();
     }
 
-    public interface InvalidModernMeta extends ItemMeta {
+    // A deliberately malformed future API shape cannot extend ItemMeta once
+    // Paper declares the correctly typed method. Keep a valid legacy reader so
+    // an incorrect fallback would succeed and make the rejection test fail.
+    public interface InvalidModernMeta {
         String getDamageResistantTypes();
+        org.bukkit.Tag<DamageType> getDamageResistant();
     }
 
     @BeforeEach
@@ -86,8 +91,15 @@ class ItemMetadataCompatibilityTest {
     }
 
     @Test
-    void unrecognizedModernReturnTypeDoesNotFallBackToLegacy() {
-        assertThrows(IllegalStateException.class, () -> ItemMetadataCompatibility.damageAccess(InvalidModernMeta.class));
+    void unrecognizedModernReturnTypeDoesNotFallBackToLegacy() throws ReflectiveOperationException {
+        // The production generic bound remains intact. Invoke its erased
+        // signature only here to supply the intentionally incompatible shape.
+        var factory = ItemMetadataCompatibility.class.getDeclaredMethod("damageAccess", Class.class);
+        InvocationTargetException failure = assertThrows(InvocationTargetException.class,
+            () -> factory.invoke(null, InvalidModernMeta.class));
+        Throwable cause = failure.getCause();
+        assertEquals(IllegalStateException.class, cause.getClass());
+        assertTrue(cause.getMessage().startsWith("Unsupported metadata API return type:"));
     }
 
     @Test
