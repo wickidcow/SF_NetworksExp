@@ -826,6 +826,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
         NetworkQuantumStorage.getCaches().put(location, cache);
         NetworkQuantumStorage.updateDisplayItem(menu, cache);
         NetworkQuantumStorage.syncBlock(location, cache);
+        verifyBulkAdmission(location, cache, template);
         menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.EMERALD, OUTPUT));
         menu.markDirty();
 
@@ -856,6 +857,57 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 fail("completing inventory save", failure);
             }
         });
+    }
+
+    /** Exercise the real registered storage before saving the original restart fixture. */
+    private void verifyBulkAdmission(Location location, QuantumCache cache, ItemStack template) {
+        final var data = StorageCacheUtils.getBlock(location);
+        require(data != null && data.isDataLoaded(), "Bulk fixture data must be loaded");
+        final byte[] original = template.serializeAsBytes();
+        final long big = 1_374_252_095_126_592L;
+        final QuantumCache stale = new QuantumCache(template, COUNT, Long.MAX_VALUE, false, false);
+        require(NetworkQuantumStorage.tryInputAmount(location, template, big, stale, true) == big,
+            "Stale cache accepted a bulk offer");
+        require(stale.getAmountLong() == COUNT, "Stale cache mutated");
+        require(NetworkQuantumStorage.tryInputAmount(location, template, big, cache, true) == big,
+            "Undersized storage accepted an exact bulk offer");
+        require(cache.getAmountLong() == COUNT, "Exact rejection changed cache amount");
+        require(NetworkQuantumStorage.tryInputAmount(location, template, big, cache, false)
+            == big - (64L - COUNT), "Partial bulk receipt mismatch");
+        require(cache.getAmountLong() == 64L && "64".equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Partial bulk sync mismatch");
+        cache.setLimit(Long.MAX_VALUE);
+        require(NetworkQuantumStorage.tryInputAmount(location, new ItemStack(Material.DIRT), big, cache, true)
+            == big, "Mismatched template accepted bulk output");
+        require(cache.getAmountLong() == 64L, "Mismatched bulk changed cache");
+        require(NetworkQuantumStorage.tryInputAmount(location, template, big, cache, true) == 0L,
+            "Long exact bulk deposit rejected");
+        require(cache.getAmountLong() == 64L + big
+            && Long.toString(64L + big).equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Long bulk deposit or sync truncated");
+        cache.setAmount(Long.MAX_VALUE - 2L);
+        NetworkQuantumStorage.syncBlock(location, cache);
+        require(NetworkQuantumStorage.tryInputAmount(location, template, 3L, cache, true) == 3L,
+            "Overflowing non-void bulk exact offer accepted");
+        require(cache.getAmountLong() == Long.MAX_VALUE - 2L, "Overflow refusal changed amount");
+        cache.setVoidExcess(true);
+        require(NetworkQuantumStorage.tryInputAmount(location, template, Long.MAX_VALUE, cache, true) == 0L,
+            "Configured void bulk offer rejected");
+        require(cache.getAmountLong() == Long.MAX_VALUE
+            && Long.toString(Long.MAX_VALUE).equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Bulk void mode overflowed");
+        require(Arrays.equals(original, template.serializeAsBytes()), "Bulk mutated input template bytes");
+        require(Arrays.equals(original, cache.getItemStack().serializeAsBytes()), "Bulk mutated stored template bytes");
+
+        // Restore only the disposable fixture to the existing restart contract;
+        // this is not a production rollback or long-count restart assertion.
+        cache.setVoidExcess(false);
+        cache.setAmount(COUNT);
+        cache.setLimit(64L);
+        NetworkQuantumStorage.syncBlock(location, cache);
+        require(Long.toString(COUNT).equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Original restart fixture amount not restored");
+        getLogger().info("NATIVE QUANTUM LONG BULK PASS: partial/exact/stale/mismatch/void/native bytes");
     }
 
     private void verifyAfterRestart() {
