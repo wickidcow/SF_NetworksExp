@@ -93,6 +93,7 @@ class DrawerTextureRowUpdateTest {
             var owners = ownership(connection);
             DrawerTextureReceipt.prepare(connection, database, receipt, amount, templates, AUTHORIZATION, changes);
             assertTrue(Files.isRegularFile(receipt));
+            assertTrue(Files.readString(receipt).startsWith("# Networks drawer numeric texture receipt v1\n"));
             byte[] before = Files.readAllBytes(receipt);
             assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.prepare(
                 connection, database, receipt, amount, templates, AUTHORIZATION, changes));
@@ -135,6 +136,52 @@ class DrawerTextureRowUpdateTest {
             assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.inspect(
                 connection, database, receipt, amount, templates, AUTHORIZATION));
             assertTrue(Files.exists(receipt));
+        }
+    }
+
+    @Test
+    void foldedHistoricalReceiptRetainsExactBeforeBytesThroughRollbackAndCommit() throws Exception {
+        Path database = directory.resolve("folded.db");
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        Path amount = directory.resolve("amount.tsv");
+        Path templates = directory.resolve("templates.tsv");
+        String folded = "b2xk\r\nLWE=";
+        var changes = List.of(change("10", folded, "bmV3LWE="), change("11", "b2xkLWI=", "bmV3LWI="));
+        List<List<List<String>>> owners;
+        try (var connection = seed("jdbc:sqlite:" + database, false)) {
+            try (var update = connection.prepareStatement("UPDATE ItemStack SET Item=? WHERE ItemID=?")) {
+                update.setString(1, folded);
+                update.setString(2, "10");
+                assertEquals(1, update.executeUpdate());
+                update.setString(1, "b2xkLWI=");
+                update.setString(2, "11");
+                assertEquals(1, update.executeUpdate());
+            }
+            owners = ownership(connection);
+            var before = rows(connection, DataTables.ITEM_STACK);
+            connection.setAutoCommit(false);
+            DrawerTextureReceipt.prepare(connection, database, receipt, amount, templates, AUTHORIZATION, changes);
+            assertTrue(Files.readString(receipt).startsWith("# Networks drawer numeric texture receipt v2\n"));
+            DrawerTextureReceipt.applyPreparedInTransaction(
+                connection, database, receipt, amount, templates, AUTHORIZATION, changes);
+            connection.rollback();
+            assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+            assertEquals(owners, ownership(connection));
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE, DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            DrawerTextureReceipt.applyPreparedInTransaction(
+                connection, database, receipt, amount, templates, AUTHORIZATION, changes);
+            connection.commit();
+        }
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + database);
+             var sql = connection.createStatement()) {
+            sql.execute("PRAGMA synchronous=FULL");
+            connection.setAutoCommit(false);
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_AFTER, DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            assertEquals(owners, ownership(connection));
+            assertEquals(List.of(List.of("10", "bmV3LWE="), List.of("11", "bmV3LWI="), List.of("12", "foreign")),
+                rows(connection, DataTables.ITEM_STACK));
         }
     }
 

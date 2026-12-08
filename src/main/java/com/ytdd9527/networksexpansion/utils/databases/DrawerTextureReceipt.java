@@ -32,8 +32,10 @@ import java.util.Set;
 final class DrawerTextureReceipt {
     static final String FILE_NAME = "CargoStorageUnits.texture-refresh.tsv";
     private static final String HEADER = "# Networks drawer numeric texture receipt v1";
+    private static final String FOLDED_HEADER = "# Networks drawer numeric texture receipt v2";
     private static final int MAX_ROWS = 128;
     private static final int MAX_FIELD = 1024 * 1024;
+    private static final int MAX_ENCODED_FIELD = ((MAX_FIELD + 2) / 3) * 4;
     private static final int MAX_BYTES = 32 * 1024 * 1024;
 
     private record DatabaseIdentity(String path, String fileKey) { }
@@ -129,26 +131,25 @@ final class DrawerTextureReceipt {
         if (changes.isEmpty() || changes.size() > MAX_ROWS) throw new IOException("Invalid drawer receipt row count");
         Set<String> ids = new HashSet<>();
         long length = 0;
+        long foldedLength = 0;
+        boolean folded = false;
         for (var change : changes) {
             if (!ids.add(change.id())) throw new IOException("Duplicate drawer receipt ID");
-            for (String value : List.of(change.before(), change.after())) {
-                if (value.length() > MAX_FIELD || !canonicalBase64(value)) {
-                    throw new IOException("Invalid exact serialized drawer receipt payload");
-                }
-                length += value.length();
-                if (length > MAX_BYTES - 8192) throw new IOException("Drawer receipt payload exceeds bound");
+            String before = change.before();
+            String after = change.after();
+            if (before.length() > MAX_FIELD || after.length() > MAX_FIELD
+                || !DrawerTextureReceiptPayload.historical(before)
+                || !DrawerTextureReceiptPayload.canonical(after)) {
+                throw new IOException("Invalid exact serialized drawer receipt payload");
             }
+            folded |= !DrawerTextureReceiptPayload.canonical(before);
+            length += (long) before.length() + after.length();
+            foldedLength += ((before.length() + 2L) / 3) * 4 + after.length();
+        }
+        if ((folded ? foldedLength : length) > MAX_BYTES - 8192) {
+            throw new IOException("Drawer receipt payload exceeds bound");
         }
         return changes;
-    }
-
-    private static boolean canonicalBase64(String value) {
-        try {
-            return !value.isEmpty() && Base64.getEncoder().encodeToString(
-                Base64.getDecoder().decode(value)).equals(value);
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
     }
 
     private static void requireAuthorization(String value) throws IOException {
@@ -292,19 +293,30 @@ final class DrawerTextureReceipt {
     }
 
     private static String decoded(String value) throws IOException {
-        if (value.length() > MAX_FIELD || !canonicalBase64(value)) throw new IOException("Invalid receipt identity");
+        return decoded(value, MAX_FIELD);
+    }
+
+    private static String decoded(String value, int maximumEncodedLength) throws IOException {
+        if (value.length() > maximumEncodedLength || !DrawerTextureReceiptPayload.canonical(value)) {
+            throw new IOException("Invalid receipt encoded field");
+        }
         String decoded = new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
-        if (!encoded(decoded).equals(value)) throw new IOException("Invalid receipt identity encoding");
+        if (!encoded(decoded).equals(value)) throw new IOException("Invalid receipt field encoding");
         return decoded;
     }
 
     private static byte[] encode(Receipt receipt) throws IOException {
-        StringBuilder body = new StringBuilder(HEADER).append('\n')
+        // Keep canonical v1 receipts byte-identical. Folded historical before text needs
+        // an outer encoding so line separators never become receipt record delimiters.
+        boolean folded = receipt.changes().stream()
+            .anyMatch(row -> !DrawerTextureReceiptPayload.canonical(row.before()));
+        StringBuilder body = new StringBuilder(folded ? FOLDED_HEADER : HEADER).append('\n')
             .append(encoded(receipt.database().path())).append('\n')
             .append(encoded(receipt.database().fileKey())).append('\n')
             .append(receipt.authorization()).append('\n').append(receipt.snapshot()).append('\n');
         for (var row : receipt.changes()) {
-            body.append(row.id()).append('\t').append(row.before()).append('\t').append(row.after()).append('\n');
+            body.append(row.id()).append('\t').append(folded ? encoded(row.before()) : row.before())
+                .append('\t').append(row.after()).append('\n');
         }
         String payload = body.toString();
         byte[] result = (payload + sha(payload.getBytes(StandardCharsets.UTF_8)) + "\n")
@@ -323,7 +335,8 @@ final class DrawerTextureReceipt {
         }
         if (raw.length > MAX_BYTES) throw new IOException("Drawer texture receipt exceeds bound");
         String[] lines = new String(raw, StandardCharsets.UTF_8).split("\n", -1);
-        if (lines.length < 8 || lines.length > MAX_ROWS + 7 || !HEADER.equals(lines[0])
+        boolean folded = FOLDED_HEADER.equals(lines[0]);
+        if (lines.length < 8 || lines.length > MAX_ROWS + 7 || !(folded || HEADER.equals(lines[0]))
             || !lines[lines.length - 1].isEmpty() || !lines[4].matches("[0-9a-f]{64}")) {
             throw new IOException("Invalid drawer texture receipt format");
         }
@@ -333,7 +346,8 @@ final class DrawerTextureReceipt {
             for (int i = 5; i < lines.length - 2; i++) {
                 String[] fields = lines[i].split("\t", -1);
                 if (fields.length != 3) throw new IOException("Invalid drawer texture receipt row");
-                changes.add(new DrawerTextureRowUpdate.Change(fields[0], fields[1], fields[2]));
+                changes.add(new DrawerTextureRowUpdate.Change(fields[0],
+                    folded ? decoded(fields[1], MAX_ENCODED_FIELD) : fields[1], fields[2]));
             }
         } catch (IllegalArgumentException invalid) {
             throw new IOException("Invalid drawer texture receipt identity", invalid);
