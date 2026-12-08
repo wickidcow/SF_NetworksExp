@@ -77,6 +77,88 @@ class DrawerTextureRowUpdateTest {
         connection.rollback();
     }
 
+    private static final String AUTHORIZATION = "a".repeat(64);
+
+    @Test
+    void durableTextureReceiptBindsExactRowsAndAllLedgerStateAcrossReopen() throws Exception {
+        Path database = directory.resolve("receipt.db");
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        Path amount = directory.resolve("amount.tsv");
+        Path templates = directory.resolve("templates.tsv");
+        var changes = List.of(change("10", "b2xkLWE=", "bmV3LWE="), change("11", "b2xkLWI=", "bmV3LWI="));
+        try (var connection = seed("jdbc:sqlite:" + database, false); var sql = connection.createStatement()) {
+            sql.execute("UPDATE ItemStack SET Item='b2xkLWE=' WHERE ItemID='10'");
+            sql.execute("UPDATE ItemStack SET Item='b2xkLWI=' WHERE ItemID='11'");
+            connection.setAutoCommit(false);
+            var owners = ownership(connection);
+            DrawerTextureReceipt.prepare(connection, database, receipt, amount, templates, AUTHORIZATION, changes);
+            assertTrue(Files.isRegularFile(receipt));
+            byte[] before = Files.readAllBytes(receipt);
+            assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.prepare(
+                connection, database, receipt, amount, templates, AUTHORIZATION, changes));
+            assertArrayEquals(before, Files.readAllBytes(receipt));
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE, DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            DrawerTextureRowUpdate.applyInTransaction(connection, changes);
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_AFTER, DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            assertEquals(owners, ownership(connection));
+            connection.commit();
+        }
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + database);
+             var sql = connection.createStatement()) {
+            sql.execute("PRAGMA synchronous=FULL");
+            connection.setAutoCommit(false);
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_AFTER, DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, "b".repeat(64)));
+            sql.execute("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.CONFLICT, DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            connection.rollback();
+            sql.execute("UPDATE ItemStack SET Item='different' WHERE ItemID='12'");
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.CONFLICT, DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            connection.rollback();
+            Files.writeString(receipt.resolveSibling(DrawerTextureReceipt.FILE_NAME + ".tmp"), "interrupted");
+            assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            Files.delete(receipt.resolveSibling(DrawerTextureReceipt.FILE_NAME + ".tmp"));
+            Files.writeString(receipt, "corrupt");
+            assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            assertTrue(Files.exists(receipt));
+        }
+    }
+
+    @Test
+    void receiptRefusesDifferentDatabaseAndNoncanonicalPayloadBeforeWriting() throws Exception {
+        Path database = directory.resolve("first.db");
+        Path other = directory.resolve("second.db");
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        Path amount = directory.resolve("amount.tsv");
+        Path templates = directory.resolve("templates.tsv");
+        try (var first = seed("jdbc:sqlite:" + database, false);
+             var second = seed("jdbc:sqlite:" + other, false);
+             var sql = first.createStatement()) {
+            sql.execute("UPDATE ItemStack SET Item='b2xkLWE=' WHERE ItemID='10'");
+            first.setAutoCommit(false);
+            second.setAutoCommit(false);
+            var changes = List.of(change("10", "b2xkLWE=", "bmV3LWE="));
+            assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.prepare(
+                first, other, receipt, amount, templates, AUTHORIZATION, changes));
+            assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.prepare(
+                first, database, receipt, amount, templates, AUTHORIZATION,
+                List.of(change("10", "b2xkLWE", "bmV3LWE="))));
+            assertFalse(Files.exists(receipt));
+            DrawerTextureReceipt.prepare(first, database, receipt, amount, templates, AUTHORIZATION, changes);
+            assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.inspect(
+                second, other, receipt, amount, templates, AUTHORIZATION));
+            assertTrue(Files.exists(receipt));
+        }
+    }
+
     @Test
     void sharedRowUpdatePreservesAllOwnerStockAndCounterRowsAfterReopen() throws Exception {
         String url = "jdbc:sqlite:" + directory.resolve("drawer.db");

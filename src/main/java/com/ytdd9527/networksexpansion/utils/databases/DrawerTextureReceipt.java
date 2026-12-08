@@ -1,0 +1,342 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Durable, read-only preparation and recovery classification for a future
+ * exclusive pre-hydration drawer texture migration. No automatic replay,
+ * receipt removal, item serialization, authorization grant, or SQL write.
+ * The caller must own the database, directory and transaction throughout.
+ */
+final class DrawerTextureReceipt {
+    static final String FILE_NAME = "CargoStorageUnits.texture-refresh.tsv";
+    private static final String HEADER = "# Networks drawer numeric texture receipt v1";
+    private static final int MAX_ROWS = 128;
+    private static final int MAX_FIELD = 1024 * 1024;
+    private static final int MAX_BYTES = 32 * 1024 * 1024;
+
+    private record DatabaseIdentity(String path, String fileKey) { }
+    private record Receipt(DatabaseIdentity database, String authorization, String snapshot,
+                           List<DrawerTextureRowUpdate.Change> changes) { }
+
+    private DrawerTextureReceipt() { }
+
+    /**
+     * Establish a durable before/after receipt before the caller is permitted
+     * to attempt a row update. Neither this method nor inspect writes SQL.
+     * Existing or partially written receipts are never overwritten.
+     */
+    static void prepare(Connection connection, Path database, Path journal,
+                        Path amountJournal, Path templateJournal, String authorization,
+                        List<DrawerTextureRowUpdate.Change> proposed) throws SQLException, IOException {
+        Path target = receiptPath(journal);
+        requireAbsent(target);
+        DrawerTextureAdmission.requireSupported(connection, amountJournal, templateJournal);
+        var changes = checkedChanges(proposed);
+        var identity = databaseIdentity(connection, database);
+        requireAuthorization(authorization);
+        if (DrawerTextureRowUpdate.inspectInTransaction(connection, changes)
+            != DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE) {
+            throw new SQLException("Drawer receipt preparation requires all exact before rows");
+        }
+        var receipt = new Receipt(identity, authorization, snapshot(connection, changes), changes);
+        byte[] payload = encode(receipt);
+        publish(target, payload);
+        // A successful filesystem return alone does not authorize a mutation.
+        // Read the actual receipt and recheck the transaction before returning.
+        if (inspect(connection, database, target, amountJournal, templateJournal, authorization)
+            != DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE) {
+            throw new SQLException("Drawer receipt preparation no longer owns its before rows");
+        }
+    }
+
+    /**
+     * A result classifies a retained receipt only. ALL_AFTER is not authority
+     * to delete it; ALL_BEFORE is not authority to reapply it. Any different
+     * database, authorization, ownership, ledger or other template defers.
+     */
+    static DrawerTextureRowUpdate.ReceiptState inspect(
+        Connection connection, Path database, Path journal, Path amountJournal,
+        Path templateJournal, String authorization) throws SQLException, IOException {
+        Path target = receiptPath(journal);
+        if (!Files.notExists(temporary(target), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Unresolved temporary drawer texture receipt");
+        }
+        DrawerTextureAdmission.requireSupported(connection, amountJournal, templateJournal);
+        requireAuthorization(authorization);
+        Receipt receipt = read(target);
+        if (!receipt.database().equals(databaseIdentity(connection, database))
+            || !receipt.authorization().equals(authorization)) {
+            throw new IOException("Drawer texture receipt database or authorization differs");
+        }
+        var state = DrawerTextureRowUpdate.inspectInTransaction(connection, receipt.changes());
+        if (state == DrawerTextureRowUpdate.ReceiptState.CONFLICT
+            || !receipt.snapshot().equals(snapshot(connection, receipt.changes()))) {
+            return DrawerTextureRowUpdate.ReceiptState.CONFLICT;
+        }
+        return state;
+    }
+
+    private static List<DrawerTextureRowUpdate.Change> checkedChanges(
+        List<DrawerTextureRowUpdate.Change> proposed) throws IOException {
+        List<DrawerTextureRowUpdate.Change> changes = List.copyOf(proposed);
+        if (changes.isEmpty() || changes.size() > MAX_ROWS) throw new IOException("Invalid drawer receipt row count");
+        Set<String> ids = new HashSet<>();
+        long length = 0;
+        for (var change : changes) {
+            if (!ids.add(change.id())) throw new IOException("Duplicate drawer receipt ID");
+            for (String value : List.of(change.before(), change.after())) {
+                if (value.length() > MAX_FIELD || !canonicalBase64(value)) {
+                    throw new IOException("Invalid exact serialized drawer receipt payload");
+                }
+                length += value.length();
+                if (length > MAX_BYTES - 8192) throw new IOException("Drawer receipt payload exceeds bound");
+            }
+        }
+        return changes;
+    }
+
+    private static boolean canonicalBase64(String value) {
+        try {
+            return !value.isEmpty() && Base64.getEncoder().encodeToString(
+                Base64.getDecoder().decode(value)).equals(value);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static void requireAuthorization(String value) throws IOException {
+        if (value == null || !value.matches("[0-9a-f]{64}(?::[0-9a-f]{64})?")) {
+            throw new IOException("Missing exact Doctor authorization fingerprint");
+        }
+    }
+
+    private static Path receiptPath(Path journal) throws IOException {
+        Path path = journal.toAbsolutePath().normalize();
+        if (!FILE_NAME.equals(path.getFileName().toString()) || path.getParent() == null) {
+            throw new IOException("Unexpected drawer texture receipt path");
+        }
+        requireOrdinaryAncestors(path.getParent());
+        if (!Files.isDirectory(path.getParent(), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Missing ordinary drawer receipt directory");
+        }
+        return path;
+    }
+
+    private static void requireOrdinaryAncestors(Path path) throws IOException {
+        for (Path cursor = path; cursor != null; cursor = cursor.getParent()) {
+            if (Files.isSymbolicLink(cursor)) throw new IOException("Linked drawer texture path");
+        }
+        if (!path.toRealPath().equals(path)) throw new IOException("Ambiguous drawer texture path");
+    }
+
+    private static DatabaseIdentity databaseIdentity(Connection connection, Path database)
+        throws SQLException, IOException {
+        Path path = database.toAbsolutePath().normalize();
+        requireOrdinaryAncestors(path);
+        var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile() || attrs.fileKey() == null) {
+            throw new IOException("Stable drawer database file identity unavailable");
+        }
+        String actual = null;
+        try (var statement = connection.createStatement(); var result = statement.executeQuery("PRAGMA database_list")) {
+            while (result.next()) {
+                if ("main".equals(result.getString("name"))) actual = result.getString("file");
+            }
+        }
+        if (actual == null || actual.isBlank() || !Path.of(actual).toAbsolutePath().normalize().equals(path)) {
+            throw new IOException("Drawer connection does not own the expected database");
+        }
+        return new DatabaseIdentity(path.toString(), attrs.fileKey().toString());
+    }
+
+    /**
+     * Stream every persisted owner, amount, counter and unrelated template.
+     * Normalize only the exact authorized before/after rows to their before
+     * representation. SQLite storage types participate in the digest.
+     * Thus a commit changes neither the digest nor the approved identity set.
+     */
+    private static String snapshot(Connection connection, List<DrawerTextureRowUpdate.Change> changes)
+        throws SQLException {
+        MessageDigest digest = digest();
+        Map<String, DrawerTextureRowUpdate.Change> byId = new HashMap<>();
+        for (var change : changes) byId.put(change.id(), change);
+        Set<String> seen = new HashSet<>();
+        put(digest, "ItemStack");
+        try (var statement = connection.createStatement(); var result = statement.executeQuery(
+            "SELECT ItemID, typeof(ItemID), Item, typeof(Item) FROM main.ItemStack ORDER BY ItemID COLLATE BINARY")) {
+            while (result.next()) {
+                String id = result.getString(1);
+                String value = result.getString(3);
+                var change = byId.get(id);
+                if (change != null) {
+                    if (!seen.add(id) || !("text".equals(result.getString(2)) && "text".equals(result.getString(4)))
+                        || !(change.before().equals(value) || change.after().equals(value))) {
+                        throw new SQLException("Drawer snapshot encountered changed authorized row");
+                    }
+                    value = change.before();
+                }
+                put(digest, id);
+                put(digest, result.getString(2));
+                put(digest, value);
+                put(digest, result.getString(4));
+            }
+        }
+        if (!seen.equals(byId.keySet())) throw new SQLException("Drawer snapshot missing authorized row");
+        // Use type and hexadecimal byte representations, including for BLOBs,
+        // rather than JDBC string coercion of non-template ledger columns.
+        snapshotTable(connection, digest, "Container",
+            List.of("ContainerID", "PlayerUUID", "SizeType", "IsPlaced", "LastLocation"));
+        snapshotTable(connection, digest, "ItemStored", List.of("ContainerID", "ItemID", "Amount"));
+        snapshotTable(connection, digest, "Environment", List.of("VarName", "VarValue"));
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static void snapshotTable(Connection connection, MessageDigest digest, String table,
+                                      List<String> columns) throws SQLException {
+        put(digest, table);
+        List<String> fields = new ArrayList<>();
+        for (String column : columns) {
+            fields.add("typeof(" + column + ")");
+            fields.add("hex(CAST(" + column + " AS BLOB))");
+        }
+        String select = String.join(",", fields);
+        try (var statement = connection.createStatement(); var rows = statement.executeQuery(
+            "SELECT " + select + " FROM main." + table + " ORDER BY " + select)) {
+            while (rows.next()) {
+                for (int i = 1; i <= fields.size(); i++) put(digest, rows.getString(i));
+            }
+        }
+    }
+
+    private static void put(MessageDigest digest, String value) {
+        if (value == null) {
+            digest.update(ByteBuffer.allocate(4).putInt(-1).array());
+            return;
+        }
+        byte[] raw = value.getBytes(StandardCharsets.UTF_8);
+        digest.update(ByteBuffer.allocate(4).putInt(raw.length).array());
+        digest.update(raw);
+    }
+
+    private static MessageDigest digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
+
+    private static String sha(byte[] raw) {
+        return HexFormat.of().formatHex(digest().digest(raw));
+    }
+
+    private static String encoded(String value) {
+        return Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String decoded(String value) throws IOException {
+        if (value.length() > MAX_FIELD || !canonicalBase64(value)) throw new IOException("Invalid receipt identity");
+        String decoded = new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
+        if (!encoded(decoded).equals(value)) throw new IOException("Invalid receipt identity encoding");
+        return decoded;
+    }
+
+    private static byte[] encode(Receipt receipt) throws IOException {
+        StringBuilder body = new StringBuilder(HEADER).append('\n')
+            .append(encoded(receipt.database().path())).append('\n')
+            .append(encoded(receipt.database().fileKey())).append('\n')
+            .append(receipt.authorization()).append('\n').append(receipt.snapshot()).append('\n');
+        for (var row : receipt.changes()) {
+            body.append(row.id()).append('\t').append(row.before()).append('\t').append(row.after()).append('\n');
+        }
+        String payload = body.toString();
+        byte[] result = (payload + sha(payload.getBytes(StandardCharsets.UTF_8)) + "\n")
+            .getBytes(StandardCharsets.UTF_8);
+        if (result.length > MAX_BYTES) throw new IOException("Drawer texture receipt exceeds bound");
+        return result;
+    }
+
+    private static Receipt read(Path path) throws IOException {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > MAX_BYTES) {
+            throw new IOException("Missing or oversized ordinary drawer texture receipt");
+        }
+        byte[] raw;
+        try (var stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            raw = stream.readNBytes(MAX_BYTES + 1);
+        }
+        if (raw.length > MAX_BYTES) throw new IOException("Drawer texture receipt exceeds bound");
+        String[] lines = new String(raw, StandardCharsets.UTF_8).split("\n", -1);
+        if (lines.length < 8 || lines.length > MAX_ROWS + 7 || !HEADER.equals(lines[0])
+            || !lines[lines.length - 1].isEmpty() || !lines[4].matches("[0-9a-f]{64}")) {
+            throw new IOException("Invalid drawer texture receipt format");
+        }
+        requireAuthorization(lines[3]);
+        List<DrawerTextureRowUpdate.Change> changes = new ArrayList<>();
+        try {
+            for (int i = 5; i < lines.length - 2; i++) {
+                String[] fields = lines[i].split("\t", -1);
+                if (fields.length != 3) throw new IOException("Invalid drawer texture receipt row");
+                changes.add(new DrawerTextureRowUpdate.Change(fields[0], fields[1], fields[2]));
+            }
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("Invalid drawer texture receipt identity", invalid);
+        }
+        Receipt receipt = new Receipt(new DatabaseIdentity(decoded(lines[1]), decoded(lines[2])),
+            lines[3], lines[4], checkedChanges(changes));
+        if (!MessageDigest.isEqual(raw, encode(receipt))) throw new IOException("Drawer texture receipt checksum differs");
+        return receipt;
+    }
+
+    private static Path temporary(Path target) {
+        return target.resolveSibling(target.getFileName() + ".tmp");
+    }
+
+    private static void requireAbsent(Path target) throws IOException {
+        if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)
+            || !Files.notExists(temporary(target), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Unresolved drawer texture receipt");
+        }
+    }
+
+    private static void publish(Path target, byte[] payload) throws IOException {
+        Path temp = temporary(target);
+        // No fallback to non-atomic replacement and no best-effort fsync.
+        // Unsupported filesystems defer, retaining any incomplete evidence.
+        try (var file = FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            ByteBuffer bytes = ByteBuffer.wrap(payload);
+            while (bytes.hasRemaining()) file.write(bytes);
+            file.force(true);
+        }
+        Files.createLink(target, temp); // Atomic no-overwrite publication.
+        forceDirectory(target.getParent());
+        Files.delete(temp);
+        forceDirectory(target.getParent());
+    }
+
+    private static void forceDirectory(Path directory) throws IOException {
+        try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        }
+    }
+}
