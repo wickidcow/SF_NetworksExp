@@ -4,6 +4,7 @@ import io.github.sefiraat.networks.utils.StackUtils;
 import io.github.thebusybiscuit.slimefun4.utils.itemstack.ItemStackWrapper;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Arrays;
@@ -20,9 +21,6 @@ import org.bukkit.inventory.ItemStack;
  * This class does not grant model authorization or modify any saved data.
  */
 final class DrawerTextureCandidateReview {
-    private static final int MAX_TEMPLATES = 16_384;
-    private static final long MAX_PAYLOAD_CHARS = 32L * 1024 * 1024;
-
     private DrawerTextureCandidateReview() { }
 
     static void requireSafe(Connection connection, Path amountJournal, Path templateJournal,
@@ -33,30 +31,30 @@ final class DrawerTextureCandidateReview {
         Map<Integer, DrawerTextureRowUpdate.Change> selected = new HashMap<>();
         Map<Integer, ItemStack> originals = new HashMap<>();
         Map<Integer, ItemStack> replacements = new HashMap<>();
-        long payloadChars = 0;
+        long payloadBytes = 0;
         try {
             for (var change : changes) {
                 if (selected.put(Integer.parseInt(change.id()), change) != null) {
                     throw new SQLException("Duplicate drawer candidate ID");
                 }
-                payloadChars += change.after().length();
-                if (payloadChars > MAX_PAYLOAD_CHARS) throw new SQLException("Drawer texture payload budget exhausted");
-            }
-            // Bound raw payload size before materializing any historical object.
-            try (var statement = connection.createStatement();
-                 var size = statement.executeQuery("SELECT count(*), coalesce(sum(length(Item)), 0) FROM main.ItemStack")) {
-                if (!size.next() || size.getLong(1) > MAX_TEMPLATES
-                        || size.getLong(2) > MAX_PAYLOAD_CHARS - payloadChars) {
-                    throw new SQLException("Drawer texture snapshot budget exhausted");
+                if (change.after().length() > DrawerTextureAdmission.MAX_TEMPLATE_BYTES - payloadBytes) {
+                    throw new SQLException("Drawer texture payload budget exhausted");
+                }
+                payloadBytes += change.after().getBytes(StandardCharsets.UTF_8).length;
+                if (payloadBytes > DrawerTextureAdmission.MAX_TEMPLATE_BYTES) {
+                    throw new SQLException("Drawer texture payload budget exhausted");
                 }
             }
+            // Bound persisted bytes (not SQLite's NUL-truncated text length) before materializing any object.
+            DrawerTextureAdmission.requireTemplateBudget(connection, payloadBytes);
             try (var statement = connection.createStatement();
                  var rows = statement.executeQuery("SELECT ItemID, Item FROM main.ItemStack")) {
                 while (rows.next()) {
                     int id = rows.getInt(1);
                     String payload = rows.getString(2);
-                    payloadChars += payload.length();
-                    if (originals.size() >= MAX_TEMPLATES || payloadChars > MAX_PAYLOAD_CHARS) {
+                    payloadBytes += payload.length();
+                    if (originals.size() >= DrawerTextureAdmission.MAX_TEMPLATES
+                        || payloadBytes > DrawerTextureAdmission.MAX_TEMPLATE_BYTES || payload.indexOf(0) >= 0) {
                         throw new SQLException("Drawer texture snapshot budget exhausted");
                     }
                     ItemStack before = DataSource.getItemStack(payload);

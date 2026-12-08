@@ -166,6 +166,50 @@ class DrawerTextureRowUpdateTest {
     }
 
     @Test
+    void templateBudgetCountsPersistedBytesAndReservesReplacementSpace() throws Exception {
+        try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
+            // Existing rows: two five-byte templates and one seven-byte template.
+            long max = DrawerTextureAdmission.MAX_TEMPLATE_BYTES;
+            DrawerTextureAdmission.requireTemplateBudget(connection, max - 17);
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireTemplateBudget(connection, max - 16));
+            sql.execute("UPDATE ItemStack SET Item=char(233) WHERE ItemID='12'");
+            var before = rows(connection, DataTables.ITEM_STACK);
+            var owners = ownership(connection);
+            DrawerTextureAdmission.requireTemplateBudget(connection, max - 12);
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireTemplateBudget(connection, max - 11));
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireTemplateBudget(connection, -1));
+            assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+            assertEquals(owners, ownership(connection));
+        }
+    }
+
+    @Test
+    void embeddedNulAndOversizedHistoricalTemplateDeferWithoutMaterialization() throws Exception {
+        try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
+            var owners = ownership(connection);
+            var amount = directory.resolve("amount.tsv");
+            var templates = directory.resolve("templates.tsv");
+            sql.execute("UPDATE ItemStack SET Item='YQ==' || char(0) || 'suffix' WHERE ItemID='12'");
+            var before = rows(connection, DataTables.ITEM_STACK);
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireSupported(connection, amount, templates));
+            assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+            sql.execute("UPDATE ItemStack SET Item='YQ==' || char(0) || printf('%.*c', 33*1024*1024, 'A') WHERE ItemID='12'");
+            try (var result = sql.executeQuery("SELECT length(Item), length(CAST(Item AS BLOB)) FROM ItemStack WHERE ItemID='12'")) {
+                assertTrue(result.next());
+                assertEquals(4, result.getLong(1));
+                assertEquals(33L*1024*1024+5, result.getLong(2));
+            }
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireTemplateBudget(connection, 0));
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireSupported(connection, amount, templates));
+            try (var result = sql.executeQuery("SELECT length(CAST(Item AS BLOB)) FROM ItemStack WHERE ItemID='12'")) {
+                assertTrue(result.next());
+                assertEquals(33L*1024*1024+5, result.getLong(1));
+            }
+            assertEquals(owners, ownership(connection));
+        }
+    }
+
+    @Test
     void sharedRowUpdatePreservesAllOwnerStockAndCounterRowsAfterReopen() throws Exception {
         String url = "jdbc:sqlite:" + directory.resolve("drawer.db");
         List<List<List<String>>> owners;

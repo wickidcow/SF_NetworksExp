@@ -12,14 +12,18 @@ import java.sql.SQLException;
  * This does not acquire the owner lock or validate item serialization/semantic identity.
  */
 final class DrawerTextureAdmission {
+    static final int MAX_TEMPLATES = 16_384;
+    static final long MAX_TEMPLATE_BYTES = 32L * 1024 * 1024;
+
     private DrawerTextureAdmission() { }
 
     static void requireSupported(Connection connection, Path amountJournal, Path templateJournal) throws SQLException {
         requireAbsent(amountJournal);
         requireAbsent(templateJournal);
         DrawerTextureSchemaGuard.requireSupported(connection);
+        requireTemplateBudget(connection, 0);
         requireNoRow(connection, "SELECT 1 FROM main.ItemStack WHERE " + invalidInt("ItemID")
-            + " OR typeof(Item) <> 'text' OR length(Item) = 0 LIMIT 1", "item template");
+            + " OR typeof(Item) <> 'text' OR length(Item) = 0 OR instr(Item, char(0)) > 0 LIMIT 1", "item template");
         requireNoRow(connection, "SELECT 1 FROM main.Container WHERE " + invalidInt("ContainerID")
             + " LIMIT 1", "container identity");
         requireNoRow(connection, "SELECT 1 FROM main.ItemStored WHERE " + invalidInt("ContainerID")
@@ -31,6 +35,21 @@ final class DrawerTextureAdmission {
         // Caller must keep admission and transaction under the same exclusive owner boundary.
         requireAbsent(amountJournal);
         requireAbsent(templateJournal);
+    }
+
+    /** Count persisted bytes before JDBC materializes a template or a receipt hashes its payload. */
+    static void requireTemplateBudget(Connection connection, long reservedBytes) throws SQLException {
+        if (reservedBytes < 0 || reservedBytes > MAX_TEMPLATE_BYTES) {
+            throw new SQLException("Drawer texture payload budget exhausted");
+        }
+        try (var statement = connection.createStatement();
+             var size = statement.executeQuery(
+                 "SELECT count(*), coalesce(sum(length(CAST(Item AS BLOB))), 0) FROM main.ItemStack")) {
+            if (!size.next() || size.getLong(1) < 0 || size.getLong(1) > MAX_TEMPLATES
+                || size.getLong(2) < 0 || size.getLong(2) > MAX_TEMPLATE_BYTES - reservedBytes) {
+                throw new SQLException("Drawer texture snapshot budget exhausted");
+            }
+        }
     }
 
     private static String invalidInt(String column) {

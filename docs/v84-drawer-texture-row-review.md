@@ -36,3 +36,7 @@ Lifecycle blocker: Networks.onEnable starts QueryQueue, constructs DataSource (w
 ## Combined review boundary
 
 The exact semantic preflight and receipt workstreams are now combined in one review-only tree. Neither component authorizes a production write independently. Any future owner must hold the exclusive lifecycle boundary and retain an exact registered-item plan, verify the global matcher/serialization preflight, then prepare and apply only the corresponding durable receipt in the same transaction. No live map replacement, automatic recovery or startup change is included.
+
+## Persisted byte budget correction (Dec 8)
+
+SQLite length(TEXT) stops at an embedded NUL and counts characters, not persisted bytes. A file-backed synthetic row of 34,603,013 bytes reported only four characters; the prior aggregate preflight admitted it before JDBC materialization. Use length(CAST(Item AS BLOB)) and a shared 16,384-template/32-MiB admission limit, reserve proposed replacement bytes before deserialization, reject embedded NUL without rewriting the row. Existing MIME line breaks are not rejected by this change. The shared admission also protects receipt template hashing. This is not a bound on Java object deserialization expansion or all ledger data. No production invocation or CI acceptance. Eleven local SQLite predicate controls passed, exact admission helper compiled against a schema guard stub; JDBC controls staged, not run.
