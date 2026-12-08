@@ -3,6 +3,7 @@ package com.ytdd9527.networksexpansion.utils.databases;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -11,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -22,6 +24,7 @@ class DrawerTextureRowUpdateTest {
     private static Connection seed(String url, boolean constrained) throws SQLException {
         Connection connection = DriverManager.getConnection(url);
         try (var sql = connection.createStatement()) {
+            sql.execute("PRAGMA journal_mode=WAL");
             sql.execute("PRAGMA synchronous=FULL");
             sql.execute(DataTables.CONTAINER_CREATION);
             sql.execute(constrained
@@ -37,6 +40,10 @@ class DrawerTextureRowUpdateTest {
             sql.execute("INSERT INTO Environment VALUES ('NEXT_ITEM_ID',13)");
         }
         return connection;
+    }
+
+    private Connection seedTemporary(boolean constrained) throws Exception {
+        return seed("jdbc:sqlite:" + Files.createTempFile(directory, "drawer-", ".db"), constrained);
     }
 
     private static List<List<String>> rows(Connection connection, String table) throws SQLException {
@@ -91,7 +98,7 @@ class DrawerTextureRowUpdateTest {
 
     @Test
     void staleOrMissingSecondRowCannotPublishFirst() throws Exception {
-        try (var connection = seed("jdbc:sqlite::memory:", false)) {
+        try (var connection = seedTemporary(false)) {
             rejectUnchanged(connection, List.of(change("10", "old-a", "new-a"), change("11", "stale", "new-b")));
             connection.setAutoCommit(true);
             rejectUnchanged(connection, List.of(change("10", "old-a", "new-a"), change("99", "absent", "new-b")));
@@ -100,7 +107,7 @@ class DrawerTextureRowUpdateTest {
 
     @Test
     void unrecognizedConstraintDefersBeforeAnyWrite() throws Exception {
-        try (var connection = seed("jdbc:sqlite::memory:", true)) {
+        try (var connection = seedTemporary(true)) {
             rejectUnchanged(connection, List.of(change("10", "old-a", "new-a"), change("11", "old-b", "forbidden")));
         }
     }
@@ -108,7 +115,7 @@ class DrawerTextureRowUpdateTest {
     @Test
     void unexpectedPersistentAndTemporaryTriggersCannotChangeStock() throws Exception {
         for (String prefix : List.of("CREATE TRIGGER", "CREATE TEMP TRIGGER")) {
-            try (var connection = seed("jdbc:sqlite::memory:", false); var sql = connection.createStatement()) {
+            try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
                 sql.execute(prefix + " foreign_amount AFTER UPDATE ON ItemStack BEGIN UPDATE ItemStored SET Amount = '0'; END");
                 rejectUnchanged(connection, List.of(change("10", "old-a", "new-a")));
             }
@@ -117,7 +124,7 @@ class DrawerTextureRowUpdateTest {
 
     @Test
     void callerOwnsCommitAndUnsupportedRowsAreRefused() throws Exception {
-        try (var connection = seed("jdbc:sqlite::memory:", false)) {
+        try (var connection = seedTemporary(false)) {
             var changes = List.of(change("10", "old-a", "new-a"));
             assertThrows(SQLException.class, () -> DrawerTextureRowUpdate.applyInTransaction(connection, changes));
             assertThrows(IllegalArgumentException.class, () -> change("010", "old-a", "new-a"));
@@ -138,7 +145,7 @@ class DrawerTextureRowUpdateTest {
 
     @Test
     void shadowTableCannotReceiveAnUpdateInsteadOfRealDrawer() throws Exception {
-        try (var connection = seed("jdbc:sqlite::memory:", false); var sql = connection.createStatement()) {
+        try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
             sql.execute("CREATE TEMP TABLE ItemStack (ItemID CHAR(8) PRIMARY KEY NOT NULL, Item TEXT NOT NULL)");
             sql.execute("INSERT INTO temp.ItemStack VALUES ('10','old-a')");
             rejectUnchanged(connection, List.of(change("10", "old-a", "new-a")));
@@ -158,50 +165,150 @@ class DrawerTextureRowUpdateTest {
             "DROP INDEX idx_networks_container_location",
             "ATTACH DATABASE ':memory:' AS extra",
             "PRAGMA synchronous=NORMAL")) {
-            try (var connection = seed("jdbc:sqlite::memory:", false); var sql = connection.createStatement()) {
+            try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
                 sql.execute(ddl);
                 rejectUnchanged(connection, List.of(change("10", "old-a", "new-a")));
             }
         }
     }
 
+    private static Connection failSecondUpdate(Connection connection, AtomicInteger updates, boolean skipSavepointRollback) {
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+            new Class<?>[] {Connection.class}, (proxy, method, arguments) -> {
+                try {
+                    if (skipSavepointRollback && method.getName().equals("rollback")
+                        && arguments != null && arguments.length == 1 && arguments[0] instanceof Savepoint) {
+                        // Simulate a driver that returns without restoring the original row.
+                        return null;
+                    }
+                    Object result = method.invoke(connection, arguments);
+                    if (method.getName().equals("prepareStatement") && arguments[0] instanceof String statement
+                        && statement.startsWith("UPDATE main.ItemStack")) {
+                        PreparedStatement delegate = (PreparedStatement) result;
+                        return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
+                            new Class<?>[] {PreparedStatement.class}, (p, m, a) -> {
+                                if (m.getName().equals("executeUpdate") && updates.incrementAndGet() == 2) {
+                                    throw new SQLException("Injected second SQL write failure");
+                                }
+                                try {
+                                    return m.invoke(delegate, a);
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
+                    }
+                    return result;
+                } catch (InvocationTargetException failure) {
+                    throw failure.getCause();
+                }
+            });
+    }
+
     @Test
     void secondSqlWriteFailureRollsBackFirstOnSupportedSchema() throws Exception {
-        try (var connection = seed("jdbc:sqlite::memory:", false)) {
+        try (var connection = seedTemporary(false)) {
             var before = rows(connection, DataTables.ITEM_STACK);
             var owners = ownership(connection);
             connection.setAutoCommit(false);
             AtomicInteger updates = new AtomicInteger();
-            Connection failing = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
-                new Class<?>[] {Connection.class}, (proxy, method, arguments) -> {
-                    try {
-                        Object result = method.invoke(connection, arguments);
-                        if (method.getName().equals("prepareStatement") && arguments[0] instanceof String statement
-                            && statement.startsWith("UPDATE main.ItemStack")) {
-                            PreparedStatement delegate = (PreparedStatement) result;
-                            return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
-                                new Class<?>[] {PreparedStatement.class}, (p, m, a) -> {
-                                    if (m.getName().equals("executeUpdate") && updates.incrementAndGet() == 2) {
-                                        throw new SQLException("Injected second SQL write failure");
-                                    }
-                                    try {
-                                        return m.invoke(delegate, a);
-                                    } catch (InvocationTargetException failure) {
-                                        throw failure.getCause();
-                                    }
-                                });
-                        }
-                        return result;
-                    } catch (InvocationTargetException failure) {
-                        throw failure.getCause();
-                    }
-                });
+            Connection failing = failSecondUpdate(connection, updates, false);
             assertThrows(SQLException.class, () -> DrawerTextureRowUpdate.applyInTransaction(failing,
                 List.of(change("10", "old-a", "new-a"), change("11", "old-b", "new-b"))));
             assertEquals(2, updates.get());
             assertEquals(before, rows(connection, DataTables.ITEM_STACK));
             assertEquals(owners, ownership(connection));
             connection.rollback();
+        }
+    }
+
+    @Test
+    void rollbackReturningWithoutRestoringIsReportedAsUnverified() throws Exception {
+        try (var connection = seedTemporary(false)) {
+            var before = rows(connection, DataTables.ITEM_STACK);
+            var owners = ownership(connection);
+            connection.setAutoCommit(false);
+            AtomicInteger updates = new AtomicInteger();
+            SQLException failure = assertThrows(SQLException.class, () -> DrawerTextureRowUpdate.applyInTransaction(
+                failSecondUpdate(connection, updates, true),
+                List.of(change("10", "old-a", "new-a"), change("11", "old-b", "new-b"))));
+            assertEquals(2, updates.get());
+            assertEquals(1, failure.getSuppressed().length);
+            assertTrue(failure.getSuppressed()[0].getMessage().contains("row missing, changed"));
+            assertNotEquals(before, rows(connection, DataTables.ITEM_STACK));
+            assertEquals(owners, ownership(connection));
+            // The caller must abort the outer transaction, not commit.
+            connection.rollback();
+            assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+        }
+    }
+
+    @Test
+    void unsafeJournalModesAndNonFileDatabaseDeferEvenWithFullSynchronous() throws Exception {
+        for (String mode : List.of("OFF", "MEMORY", "DELETE", "TRUNCATE", "PERSIST")) {
+            try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
+                sql.execute("PRAGMA journal_mode=" + mode);
+                sql.execute("PRAGMA synchronous=FULL");
+                try (var actual = sql.executeQuery("PRAGMA main.journal_mode")) {
+                    assertTrue(actual.next());
+                    assertEquals(mode.toLowerCase(java.util.Locale.ROOT), actual.getString(1));
+                }
+                rejectUnchanged(connection, List.of(change("10", "old-a", "new-a")));
+            }
+        }
+        try (var connection = seed("jdbc:sqlite::memory:", false)) {
+            rejectUnchanged(connection, List.of(change("10", "old-a", "new-a")));
+        }
+    }
+
+    @Test
+    void receiptInspectionClassifiesAllBeforeAndCommittedAfterWithoutWrites() throws Exception {
+        String url = "jdbc:sqlite:" + directory.resolve("receipt.db");
+        var changes = List.of(change("10", "old-a", "new-a"), change("11", "old-b", "new-b"));
+        List<List<List<String>>> owners;
+        try (var connection = seed(url, false)) {
+            owners = ownership(connection);
+            var before = rows(connection, DataTables.ITEM_STACK);
+            assertThrows(SQLException.class, () -> DrawerTextureRowUpdate.inspectInTransaction(connection, changes));
+            connection.setAutoCommit(false);
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE,
+                DrawerTextureRowUpdate.inspectInTransaction(connection, changes));
+            assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+            DrawerTextureRowUpdate.applyInTransaction(connection, changes);
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_AFTER,
+                DrawerTextureRowUpdate.inspectInTransaction(connection, changes));
+            connection.commit();
+        }
+        try (var connection = DriverManager.getConnection(url); var sql = connection.createStatement()) {
+            sql.execute("PRAGMA synchronous=FULL");
+            connection.setAutoCommit(false);
+            var after = rows(connection, DataTables.ITEM_STACK);
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_AFTER,
+                DrawerTextureRowUpdate.inspectInTransaction(connection, changes));
+            assertEquals(after, rows(connection, DataTables.ITEM_STACK));
+            assertEquals(owners, ownership(connection));
+            connection.rollback();
+        }
+    }
+
+    @Test
+    void receiptInspectionDoesNotRepairMixedForeignMissingOrBinaryRows() throws Exception {
+        var changes = List.of(change("10", "old-a", "new-a"), change("11", "old-b", "new-b"));
+        for (String mutation : List.of(
+            "UPDATE ItemStack SET Item='new-a' WHERE ItemID='10'",
+            "UPDATE ItemStack SET Item='foreign-b' WHERE ItemID='11'",
+            "DELETE FROM ItemStack WHERE ItemID='11'",
+            "UPDATE ItemStack SET Item=CAST('old-b' AS BLOB) WHERE ItemID='11'")) {
+            try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
+                sql.execute(mutation);
+                var before = rows(connection, DataTables.ITEM_STACK);
+                var owners = ownership(connection);
+                connection.setAutoCommit(false);
+                assertEquals(DrawerTextureRowUpdate.ReceiptState.CONFLICT,
+                    DrawerTextureRowUpdate.inspectInTransaction(connection, changes));
+                assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+                assertEquals(owners, ownership(connection));
+                connection.rollback();
+            }
         }
     }
 }

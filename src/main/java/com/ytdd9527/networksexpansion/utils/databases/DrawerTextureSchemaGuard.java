@@ -36,13 +36,23 @@ final class DrawerTextureSchemaGuard {
             try (var databases = statement.executeQuery("PRAGMA database_list")) {
                 while (databases.next()) {
                     String name = databases.getString("name");
-                    if ("main".equals(name)) main = true;
-                    else if (!"temp".equals(name)) throw new SQLException("Attached drawer database is unsupported");
+                    if ("main".equals(name)) {
+                        String file = databases.getString("file");
+                        if (file == null || file.isBlank()) throw new SQLException("Drawer main database must be file-backed");
+                        main = true;
+                    } else if (!"temp".equals(name)) throw new SQLException("Attached drawer database is unsupported");
                 }
             }
             if (!main) throw new SQLException("Missing main drawer database");
             try (var temporary = statement.executeQuery("SELECT 1 FROM sqlite_temp_master LIMIT 1")) {
                 if (temporary.next()) throw new SQLException("Temporary drawer schema objects are unsupported");
+            }
+            // The production DataSource requests WAL. FULL synchronous by itself does not
+            // guarantee savepoint rollback or crash atomicity when the journal is OFF or MEMORY.
+            try (var journal = statement.executeQuery("PRAGMA main.journal_mode")) {
+                if (!journal.next() || !"wal".equalsIgnoreCase(journal.getString(1))) {
+                    throw new SQLException("Drawer texture migration requires the production WAL journal mode");
+                }
             }
             try (var durability = statement.executeQuery("PRAGMA main.synchronous")) {
                 if (!durability.next() || durability.getInt(1) < 2) {
