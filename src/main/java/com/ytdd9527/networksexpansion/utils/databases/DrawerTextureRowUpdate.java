@@ -17,8 +17,8 @@ import java.util.Set;
  */
 final class DrawerTextureRowUpdate {
     private static final int MAX_BATCH = 128;
-    private static final String READ = "SELECT Item, typeof(Item), typeof(ItemID) FROM ItemStack WHERE ItemID COLLATE BINARY = ?";
-    private static final String UPDATE = "UPDATE ItemStack SET Item = ? WHERE ItemID COLLATE BINARY = ? AND Item COLLATE BINARY = ? AND typeof(Item) = 'text' AND typeof(ItemID) = 'text'";
+    private static final String READ = "SELECT Item, typeof(Item), typeof(ItemID) FROM main.ItemStack WHERE ItemID COLLATE BINARY = ?";
+    private static final String UPDATE = "UPDATE main.ItemStack SET Item = ? WHERE ItemID COLLATE BINARY = ? AND Item COLLATE BINARY = ? AND typeof(Item) = 'text' AND typeof(ItemID) = 'text'";
 
     record Change(String id, String before, String after) {
         Change {
@@ -49,12 +49,7 @@ final class DrawerTextureRowUpdate {
         }
         Savepoint savepoint = connection.setSavepoint();
         try {
-            // Unknown triggers could mutate stock or owner rows during a template-only UPDATE.
-            try (var statement = connection.createStatement(); var result = statement.executeQuery(
-                "SELECT 1 FROM sqlite_master WHERE type = 'trigger' UNION ALL "
-                    + "SELECT 1 FROM sqlite_temp_master WHERE type = 'trigger' LIMIT 1")) {
-                if (result.next()) throw new SQLException("Drawer texture update refused an unexpected trigger");
-            }
+            DrawerTextureSchemaGuard.requireSupported(connection);
             try (PreparedStatement read = connection.prepareStatement(READ);
                  PreparedStatement update = connection.prepareStatement(UPDATE)) {
                 for (Change change : changes) requireRow(read, change.id(), change.before());

@@ -4,6 +4,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.sql.PreparedStatement;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -18,6 +22,7 @@ class DrawerTextureRowUpdateTest {
     private static Connection seed(String url, boolean constrained) throws SQLException {
         Connection connection = DriverManager.getConnection(url);
         try (var sql = connection.createStatement()) {
+            sql.execute("PRAGMA synchronous=FULL");
             sql.execute(DataTables.CONTAINER_CREATION);
             sql.execute(constrained
                 ? "CREATE TABLE ItemStack (ItemID CHAR(8) PRIMARY KEY NOT NULL, Item TEXT NOT NULL CHECK(Item <> 'forbidden'))"
@@ -25,6 +30,7 @@ class DrawerTextureRowUpdateTest {
             sql.execute(DataTables.ITEM_STORED_CREATION);
             sql.execute(DataTables.ENVIRONMENT_CREATION);
             sql.execute("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID, ItemID)");
+            sql.execute("CREATE INDEX idx_networks_container_location ON Container(IsPlaced, LastLocation)");
             sql.execute("INSERT INTO Container VALUES (1,'owner-a',1,1,'placed'), (2,'owner-b',1,0,'offline')");
             sql.execute("INSERT INTO ItemStack VALUES (10,'old-a'), (11,'old-b'), (12,'foreign')");
             sql.execute("INSERT INTO ItemStored VALUES (1,10,2147483647), (2,10,19), (2,11,0), (1,12,7)");
@@ -35,7 +41,7 @@ class DrawerTextureRowUpdateTest {
 
     private static List<List<String>> rows(Connection connection, String table) throws SQLException {
         List<List<String>> rows = new ArrayList<>();
-        try (var sql = connection.createStatement(); var result = sql.executeQuery("SELECT * FROM " + table + " ORDER BY 1,2")) {
+        try (var sql = connection.createStatement(); var result = sql.executeQuery("SELECT * FROM main." + table + " ORDER BY 1,2")) {
             while (result.next()) {
                 List<String> row = new ArrayList<>();
                 for (int i = 1; i <= result.getMetaData().getColumnCount(); i++) row.add(result.getString(i));
@@ -93,7 +99,7 @@ class DrawerTextureRowUpdateTest {
     }
 
     @Test
-    void secondSqlWriteFailureRollsBackFirst() throws Exception {
+    void unrecognizedConstraintDefersBeforeAnyWrite() throws Exception {
         try (var connection = seed("jdbc:sqlite::memory:", true)) {
             rejectUnchanged(connection, List.of(change("10", "old-a", "new-a"), change("11", "old-b", "forbidden")));
         }
@@ -127,6 +133,75 @@ class DrawerTextureRowUpdateTest {
                 sql.execute("UPDATE ItemStack SET Item = CAST('old-a' AS BLOB) WHERE ItemID = '10'");
             }
             rejectUnchanged(connection, changes);
+        }
+    }
+
+    @Test
+    void shadowTableCannotReceiveAnUpdateInsteadOfRealDrawer() throws Exception {
+        try (var connection = seed("jdbc:sqlite::memory:", false); var sql = connection.createStatement()) {
+            sql.execute("CREATE TEMP TABLE ItemStack (ItemID CHAR(8) PRIMARY KEY NOT NULL, Item TEXT NOT NULL)");
+            sql.execute("INSERT INTO temp.ItemStack VALUES ('10','old-a')");
+            rejectUnchanged(connection, List.of(change("10", "old-a", "new-a")));
+            try (var row = sql.executeQuery("SELECT Item FROM temp.ItemStack WHERE ItemID='10'")) {
+                assertTrue(row.next());
+                assertEquals("old-a", row.getString(1));
+            }
+        }
+    }
+
+    @Test
+    void unexpectedForeignKeySchemaAndOtherObjectsAreRefused() throws Exception {
+        for (String ddl : List.of(
+            "CREATE TABLE ForeignStock (Amount TEXT REFERENCES ItemStack(Item) ON UPDATE CASCADE)",
+            "CREATE INDEX extra_item_index ON ItemStack(Item)",
+            "CREATE VIEW extra_view AS SELECT * FROM ItemStack",
+            "DROP INDEX idx_networks_container_location",
+            "ATTACH DATABASE ':memory:' AS extra",
+            "PRAGMA synchronous=NORMAL")) {
+            try (var connection = seed("jdbc:sqlite::memory:", false); var sql = connection.createStatement()) {
+                sql.execute(ddl);
+                rejectUnchanged(connection, List.of(change("10", "old-a", "new-a")));
+            }
+        }
+    }
+
+    @Test
+    void secondSqlWriteFailureRollsBackFirstOnSupportedSchema() throws Exception {
+        try (var connection = seed("jdbc:sqlite::memory:", false)) {
+            var before = rows(connection, DataTables.ITEM_STACK);
+            var owners = ownership(connection);
+            connection.setAutoCommit(false);
+            AtomicInteger updates = new AtomicInteger();
+            Connection failing = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, arguments) -> {
+                    try {
+                        Object result = method.invoke(connection, arguments);
+                        if (method.getName().equals("prepareStatement") && arguments[0] instanceof String statement
+                            && statement.startsWith("UPDATE main.ItemStack")) {
+                            PreparedStatement delegate = (PreparedStatement) result;
+                            return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
+                                new Class<?>[] {PreparedStatement.class}, (p, m, a) -> {
+                                    if (m.getName().equals("executeUpdate") && updates.incrementAndGet() == 2) {
+                                        throw new SQLException("Injected second SQL write failure");
+                                    }
+                                    try {
+                                        return m.invoke(delegate, a);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+                        }
+                        return result;
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+            assertThrows(SQLException.class, () -> DrawerTextureRowUpdate.applyInTransaction(failing,
+                List.of(change("10", "old-a", "new-a"), change("11", "old-b", "new-b"))));
+            assertEquals(2, updates.get());
+            assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+            assertEquals(owners, ownership(connection));
+            connection.rollback();
         }
     }
 }
