@@ -25,8 +25,9 @@ import java.util.Set;
 /**
  * Durable, read-only preparation and recovery classification for a future
  * exclusive pre-hydration drawer texture migration. No automatic replay,
- * receipt removal, item serialization, authorization grant, or SQL write.
- * The caller must own the database, directory and transaction throughout.
+ * receipt removal, item serialization, or authorization grant. The narrow
+ * apply method only binds the existing compare-and-swap to a prepared receipt;
+ * the caller must own the database, directory and transaction throughout.
  */
 final class DrawerTextureReceipt {
     static final String FILE_NAME = "CargoStorageUnits.texture-refresh.tsv";
@@ -95,6 +96,31 @@ final class DrawerTextureReceipt {
             return DrawerTextureRowUpdate.ReceiptState.CONFLICT;
         }
         return state;
+    }
+
+    /**
+     * Bind the actual compare-and-swap to the exact durable receipt and the
+     * caller's independently authorized current batch. Never commit here.
+     * A caller must abort the entire transaction on any exception and retain
+     * the receipt. This is not an automatic recovery/replay entry point.
+     */
+    static void applyPreparedInTransaction(
+        Connection connection, Path database, Path journal, Path amountJournal,
+        Path templateJournal, String authorization, List<DrawerTextureRowUpdate.Change> authorized)
+        throws SQLException, IOException {
+        Path target = receiptPath(journal);
+        var changes = checkedChanges(authorized);
+        Receipt receipt = read(target);
+        if (!receipt.changes().equals(changes)) throw new IOException("Authorized drawer batch differs from receipt");
+        if (inspect(connection, database, target, amountJournal, templateJournal, authorization)
+            != DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE) {
+            throw new SQLException("Drawer receipt does not own all exact before rows");
+        }
+        DrawerTextureRowUpdate.applyInTransaction(connection, changes);
+        if (inspect(connection, database, target, amountJournal, templateJournal, authorization)
+            != DrawerTextureRowUpdate.ReceiptState.ALL_AFTER) {
+            throw new SQLException("Drawer texture write did not preserve its authorized database snapshot");
+        }
     }
 
     private static List<DrawerTextureRowUpdate.Change> checkedChanges(
@@ -184,17 +210,20 @@ final class DrawerTextureReceipt {
         Set<String> seen = new HashSet<>();
         put(digest, "ItemStack");
         try (var statement = connection.createStatement(); var result = statement.executeQuery(
-            "SELECT ItemID, typeof(ItemID), Item, typeof(Item) FROM main.ItemStack ORDER BY ItemID COLLATE BINARY")) {
+            "SELECT ItemID, typeof(ItemID), hex(CAST(Item AS BLOB)), typeof(Item) FROM main.ItemStack ORDER BY ItemID COLLATE BINARY")) {
             while (result.next()) {
+                put(digest, "row");
                 String id = result.getString(1);
                 String value = result.getString(3);
                 var change = byId.get(id);
                 if (change != null) {
+                    String before = sqlHex(change.before());
+                    String after = sqlHex(change.after());
                     if (!seen.add(id) || !("text".equals(result.getString(2)) && "text".equals(result.getString(4)))
-                        || !(change.before().equals(value) || change.after().equals(value))) {
+                        || !(before.equals(value) || after.equals(value))) {
                         throw new SQLException("Drawer snapshot encountered changed authorized row");
                     }
-                    value = change.before();
+                    value = before;
                 }
                 put(digest, id);
                 put(digest, result.getString(2));
@@ -202,6 +231,7 @@ final class DrawerTextureReceipt {
                 put(digest, result.getString(4));
             }
         }
+        put(digest, "end");
         if (!seen.equals(byId.keySet())) throw new SQLException("Drawer snapshot missing authorized row");
         // Use type and hexadecimal byte representations, including for BLOBs,
         // rather than JDBC string coercion of non-template ledger columns.
@@ -224,9 +254,15 @@ final class DrawerTextureReceipt {
         try (var statement = connection.createStatement(); var rows = statement.executeQuery(
             "SELECT " + select + " FROM main." + table + " ORDER BY " + select)) {
             while (rows.next()) {
+                put(digest, "row");
                 for (int i = 1; i <= fields.size(); i++) put(digest, rows.getString(i));
             }
         }
+        put(digest, "end");
+    }
+
+    private static String sqlHex(String value) {
+        return HexFormat.of().withUpperCase().formatHex(value.getBytes(StandardCharsets.UTF_8));
     }
 
     private static void put(MessageDigest digest, String value) {

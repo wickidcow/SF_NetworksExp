@@ -99,7 +99,13 @@ class DrawerTextureRowUpdateTest {
             assertArrayEquals(before, Files.readAllBytes(receipt));
             assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE, DrawerTextureReceipt.inspect(
                 connection, database, receipt, amount, templates, AUTHORIZATION));
-            DrawerTextureRowUpdate.applyInTransaction(connection, changes);
+            assertThrows(java.io.IOException.class, () -> DrawerTextureReceipt.applyPreparedInTransaction(
+                connection, database, receipt, amount, templates, AUTHORIZATION,
+                List.of(change("10", "b2xkLWE=", "bmV3LWI="))));
+            assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE, DrawerTextureReceipt.inspect(
+                connection, database, receipt, amount, templates, AUTHORIZATION));
+            DrawerTextureReceipt.applyPreparedInTransaction(
+                connection, database, receipt, amount, templates, AUTHORIZATION, changes);
             assertEquals(DrawerTextureRowUpdate.ReceiptState.ALL_AFTER, DrawerTextureReceipt.inspect(
                 connection, database, receipt, amount, templates, AUTHORIZATION));
             assertEquals(owners, ownership(connection));
