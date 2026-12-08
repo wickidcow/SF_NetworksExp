@@ -311,4 +311,68 @@ class DrawerTextureRowUpdateTest {
             }
         }
     }
+
+    @Test
+    void preAdmissionPreservesSharedOfflineAndZeroStockAndDefersAmbiguousRuntimeKeys() throws Exception {
+        Path amount = directory.resolve("CargoStorageUnits.recovery.tsv");
+        Path template = directory.resolve("CargoStorageUnits.templates.tsv");
+        try (var connection = seedTemporary(false)) {
+            var before = rows(connection, DataTables.ITEM_STACK);
+            var owners = ownership(connection);
+            connection.setAutoCommit(false);
+            DrawerTextureAdmission.requireSupported(connection, amount, template);
+            assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+            assertEquals(owners, ownership(connection));
+            connection.rollback();
+        }
+        for (String mutation : List.of(
+            "INSERT INTO ItemStack VALUES ('010','other')",
+            "INSERT INTO ItemStack VALUES ('+10','other')",
+            "INSERT INTO ItemStack VALUES ('10x','other')",
+            "INSERT INTO ItemStack VALUES ('2147483648','other')",
+            "INSERT INTO ItemStack VALUES (CAST('10' AS BLOB),'other')",
+            "INSERT INTO Container VALUES ('01','owner-c',1,0,'offline')",
+            "UPDATE ItemStored SET ItemID='010' WHERE ContainerID='1' AND ItemID='10'",
+            "UPDATE ItemStored SET Amount='0001' WHERE ContainerID='1' AND ItemID='10'",
+            "UPDATE ItemStored SET Amount='2147483648' WHERE ContainerID='1' AND ItemID='10'",
+            "UPDATE ItemStored SET Amount='-1' WHERE ContainerID='1' AND ItemID='10'",
+            "DELETE FROM ItemStack WHERE ItemID='10'",
+            "DELETE FROM Container WHERE ContainerID='2'",
+            "UPDATE ItemStack SET Item=CAST('old-a' AS BLOB) WHERE ItemID='10'",
+            "UPDATE ItemStack SET Item='' WHERE ItemID='10'")) {
+            try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
+                sql.execute(mutation);
+                var before = rows(connection, DataTables.ITEM_STACK);
+                var owners = ownership(connection);
+                connection.setAutoCommit(false);
+                assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireSupported(connection, amount, template));
+                assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+                assertEquals(owners, ownership(connection));
+                connection.rollback();
+            }
+        }
+    }
+
+    @Test
+    void preAdmissionRefusesOriginalAndTemporaryRecoveryJournalsWithoutTouchingThem() throws Exception {
+        Path amount = directory.resolve("CargoStorageUnits.recovery.tsv");
+        Path template = directory.resolve("CargoStorageUnits.templates.tsv");
+        for (Path pending : List.of(amount, template,
+            amount.resolveSibling(amount.getFileName() + ".tmp"),
+            template.resolveSibling(template.getFileName() + ".tmp"))) {
+            Files.writeString(pending, "unresolved receipt");
+            try (var connection = seedTemporary(false)) {
+                var before = rows(connection, DataTables.ITEM_STACK);
+                var owners = ownership(connection);
+                connection.setAutoCommit(false);
+                assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireSupported(connection, amount, template));
+                assertEquals(before, rows(connection, DataTables.ITEM_STACK));
+                assertEquals(owners, ownership(connection));
+                assertEquals("unresolved receipt", Files.readString(pending));
+                connection.rollback();
+            } finally {
+                Files.delete(pending);
+            }
+        }
+    }
 }
