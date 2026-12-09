@@ -1,0 +1,181 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import static com.ytdd9527.networksexpansion.utils.databases.DrawerTextureRowUpdate.ReceiptState.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class DrawerTextureReceiptRecoveryTest {
+    @TempDir Path directory;
+    private static final String AUTHORIZATION = "a".repeat(64);
+    private static final List<DrawerTextureRowUpdate.Change> CHANGES = List.of(
+        new DrawerTextureRowUpdate.Change("10", "b2xk\r\nLWE=", "bmV3LWE="),
+        new DrawerTextureRowUpdate.Change("11", "b2xkLWI=", "bmV3LWI="));
+
+    private Connection open(Path database) throws SQLException {
+        Connection connection = DriverManager.getConnection("jdbc:sqlite:" + database);
+        try (var sql = connection.createStatement()) {
+            sql.execute("PRAGMA busy_timeout=0");
+            sql.execute("PRAGMA synchronous=FULL");
+        } catch (SQLException failure) {
+            connection.close();
+            throw failure;
+        }
+        return connection;
+    }
+
+    private Path receipt(Path database) {
+        return database.resolveSibling(DrawerTextureReceipt.FILE_NAME);
+    }
+
+    private Path seed(String name, boolean commit) throws Exception {
+        Path root = Files.createDirectory(directory.resolve(name));
+        Path database = root.resolve("CargoStorageUnits.db");
+        try (var lease = DrawerDatabaseLease.acquire(root);
+             var c = open(database); var sql = c.createStatement()) {
+            assertTrue(lease.owns(root));
+            sql.execute("PRAGMA journal_mode=WAL");
+            sql.execute(DataTables.CONTAINER_CREATION);
+            sql.execute(DataTables.ITEM_STACK_CREATION);
+            sql.execute(DataTables.ITEM_STORED_CREATION);
+            sql.execute(DataTables.ENVIRONMENT_CREATION);
+            sql.execute("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID, ItemID)");
+            sql.execute("CREATE INDEX idx_networks_container_location ON Container(IsPlaced, LastLocation)");
+            sql.execute("INSERT INTO Container VALUES (1,'owner-a',1,1,'placed'), (2,'owner-b',1,0,'offline')");
+            sql.execute("INSERT INTO ItemStored VALUES (1,10,2147483647), (2,10,19), (2,11,7)");
+            sql.execute("INSERT INTO Environment VALUES ('NEXT_ITEM_ID',12)");
+            try (var insert = c.prepareStatement("INSERT INTO ItemStack VALUES (?,?)")) {
+                for (var change : CHANGES) {
+                    insert.setString(1, change.id()); insert.setString(2, change.before()); insert.executeUpdate();
+                }
+            }
+            c.setAutoCommit(false);
+            Path amounts = DrawerRecoveryJournal.pathFor(root), templates = DrawerTemplateJournal.pathFor(root);
+            DrawerTextureReceipt.prepare(c, database, receipt(database), amounts, templates, AUTHORIZATION, CHANGES);
+            if (commit) {
+                DrawerTextureReceipt.applyPreparedInTransaction(c, database, receipt(database), amounts, templates,
+                    AUTHORIZATION, CHANGES);
+                c.commit();
+            } else {
+                c.rollback();
+            }
+        }
+        return database;
+    }
+
+    private List<String> stock(Path db) throws SQLException {
+        try (var c = open(db); var sql = c.createStatement();
+             var rows = sql.executeQuery("SELECT ContainerID || ':' || ItemID || ':' || Amount FROM ItemStored ORDER BY ContainerID, ItemID")) {
+            var values = new java.util.ArrayList<String>();
+            while (rows.next()) values.add(rows.getString(1));
+            return values;
+        }
+    }
+
+    private List<String> templates(Path db) throws SQLException {
+        try (var c = open(db); var sql = c.createStatement();
+             var rows = sql.executeQuery("SELECT Item FROM ItemStack ORDER BY ItemID")) {
+            var values = new java.util.ArrayList<String>();
+            while (rows.next()) values.add(rows.getString(1));
+            return values;
+        }
+    }
+
+    @Test void bothExactStatesRetainBeforeImagesWithoutReplayAndPermitNormalStartupGuard() throws Exception {
+        for (boolean commit : List.of(false, true)) {
+            Path db = seed("state-" + commit, commit);
+            byte[] original = Files.readAllBytes(receipt(db));
+            List<String> amounts = stock(db), items = templates(db);
+            AtomicInteger opens = new AtomicInteger();
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                Path archive = DrawerTextureReceiptRecovery.resolve(() -> {
+                    opens.incrementAndGet();
+                    return open(db);
+                }, lease, () -> true, db, AUTHORIZATION, commit ? ALL_AFTER : ALL_BEFORE);
+                assertEquals(2, opens.get());
+                assertArrayEquals(original, Files.readAllBytes(archive));
+                assertFalse(Files.exists(receipt(db)));
+                assertDoesNotThrow(() -> DrawerTextureStartupGuard.requireClear(db.getParent()));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+                assertEquals(CHANGES.stream().map(row -> commit ? row.after() : row.before()).toList(), items);
+                assertTrue(lease.owns(db.getParent()));
+            }
+        }
+    }
+
+    @Test void mixedStateWrongAuthorizationAndWrongExpectedStateRetainExactActiveReceipt() throws Exception {
+        Path db = seed("mixed", false);
+        byte[] original = Files.readAllBytes(receipt(db));
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolve(() -> open(db),
+                lease, () -> true, db, "b".repeat(64), ALL_BEFORE));
+            assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolve(() -> open(db),
+                lease, () -> true, db, AUTHORIZATION, ALL_AFTER));
+            try (var c = open(db); var update = c.prepareStatement("UPDATE ItemStack SET Item=? WHERE ItemID='10'")) {
+                update.setString(1, CHANGES.getFirst().after()); update.executeUpdate();
+            }
+            assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolve(() -> open(db),
+                lease, () -> true, db, AUTHORIZATION, ALL_BEFORE));
+            assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolve(() -> open(db),
+                lease, () -> true, db, AUTHORIZATION, CONFLICT));
+            assertArrayEquals(original, Files.readAllBytes(receipt(db)));
+            assertThrows(SQLException.class, () -> DrawerTextureStartupGuard.requireClear(db.getParent()));
+        }
+    }
+
+    @Test void busyCheckpointLeavesEvidenceAndStockUnchanged() throws Exception {
+        Path db = seed("busy", true);
+        byte[] original = Files.readAllBytes(receipt(db));
+        List<String> amounts = stock(db);
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent());
+             var reader = open(db); var writer = open(db); var sql = writer.createStatement()) {
+            reader.setAutoCommit(false);
+            try (var read = reader.createStatement(); var rows = read.executeQuery("SELECT Amount FROM ItemStored")) {
+                assertTrue(rows.next());
+                // Change and restore a ledger value in committed transactions;
+                // the exact logical snapshot is unchanged but WAL has newer frames.
+                sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+                sql.executeUpdate("UPDATE ItemStored SET Amount='19' WHERE ContainerID='2' AND ItemID='10'");
+                assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolve(() -> open(db),
+                    lease, () -> true, db, AUTHORIZATION, ALL_AFTER));
+                assertArrayEquals(original, Files.readAllBytes(receipt(db)));
+                assertEquals(amounts, stock(db));
+            }
+            reader.rollback();
+            Path archive = DrawerTextureReceiptRecovery.resolve(() -> open(db), lease, () -> true, db,
+                AUTHORIZATION, ALL_AFTER);
+            assertArrayEquals(original, Files.readAllBytes(archive));
+            assertEquals(amounts, stock(db));
+        }
+    }
+
+    @Test void absentAuthorizationOrWrongLeaseRefusesBeforeConnectionOpen() throws Exception {
+        Path db = seed("authorization", false);
+        Path other = Files.createDirectory(directory.resolve("other"));
+        AtomicInteger opens = new AtomicInteger();
+        DrawerTextureTransaction.ConnectionFactory factory = () -> {
+            opens.incrementAndGet();
+            return open(db);
+        };
+        byte[] original = Files.readAllBytes(receipt(db));
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent());
+             var wrong = DrawerDatabaseLease.acquire(other)) {
+            assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolve(factory,
+                lease, () -> false, db, AUTHORIZATION, ALL_BEFORE));
+            assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolve(factory,
+                wrong, () -> true, db, AUTHORIZATION, ALL_BEFORE));
+            assertEquals(0, opens.get());
+            assertArrayEquals(original, Files.readAllBytes(receipt(db)));
+        }
+    }
+}

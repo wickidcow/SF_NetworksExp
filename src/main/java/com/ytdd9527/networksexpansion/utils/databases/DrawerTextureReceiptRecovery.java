@@ -1,0 +1,145 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
+
+/**
+ * Explicit recovery of a classified numeric receipt before cache hydration.
+ * No replay, model change or stock mutation. The caller must independently
+ * prove exclusive ownership and current authorization for the whole operation.
+ */
+final class DrawerTextureReceiptRecovery {
+    private static final int MAX_BYTES = 32 * 1024 * 1024;
+
+    private DrawerTextureReceiptRecovery() { }
+
+    static Path resolve(DrawerTextureTransaction.ConnectionFactory factory, DrawerDatabaseLease lease,
+                        BooleanSupplier authorized,
+                        Path database, String authorization, DrawerTextureRowUpdate.ReceiptState expected)
+        throws SQLException, IOException {
+        Objects.requireNonNull(factory);
+        Objects.requireNonNull(lease);
+        Objects.requireNonNull(authorized);
+        if (expected != DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE
+            && expected != DrawerTextureRowUpdate.ReceiptState.ALL_AFTER) {
+            throw new IOException("Explicit exact drawer recovery classification required");
+        }
+        Path db = database.toAbsolutePath().normalize();
+        if (db.getParent() == null || !"CargoStorageUnits.db".equals(db.getFileName().toString())) {
+            throw new IOException("Unexpected drawer database path");
+        }
+        BooleanSupplier owned = () -> lease.owns(db.getParent()) && authorized.getAsBoolean();
+        Path receipt = db.resolveSibling(DrawerTextureReceipt.FILE_NAME);
+        requireOwner(owned);
+        byte[] evidence = read(receipt);
+        // First classify the exact original evidence before checkpointing any
+        // database. A mixed, foreign or corrupt receipt must remain active.
+        try (Connection connection = factory.open()) {
+            configure(connection);
+            verify(connection, db, receipt, authorization, expected, evidence, owned);
+        }
+        requireOwner(owned);
+        // An earlier commit may have reached WAL without a durable receipt
+        // resolution. Force a complete checkpoint on a fresh idle connection,
+        // then classify again before any archive name can be published.
+        try (Connection connection = factory.open()) {
+            configure(connection);
+            requireDatabase(connection, db);
+            requireOwner(owned);
+            requireEvidence(receipt, evidence);
+            try (var sql = connection.createStatement();
+                 var result = sql.executeQuery("PRAGMA main.wal_checkpoint(FULL)")) {
+                if (!result.next() || result.getInt(1) != 0 || result.getInt(2) < 0
+                    || result.getInt(2) != result.getInt(3) || result.next()) {
+                    throw new SQLException("Could not fully checkpoint drawer recovery database");
+                }
+            }
+            verify(connection, db, receipt, authorization, expected, evidence, owned);
+        }
+        requireOwner(owned);
+        return DrawerTextureReceiptArchive.retire(receipt, evidence, owned);
+    }
+
+    private static void configure(Connection connection) throws SQLException {
+        if (!connection.getAutoCommit()) throw new SQLException("Drawer recovery requires a dedicated idle connection");
+        try (var sql = connection.createStatement()) {
+            sql.execute("PRAGMA main.synchronous = FULL");
+            try (var mode = sql.executeQuery("PRAGMA main.journal_mode")) {
+                if (!mode.next() || !"wal".equalsIgnoreCase(mode.getString(1))) {
+                    throw new SQLException("Drawer recovery requires WAL");
+                }
+            }
+            try (var durability = sql.executeQuery("PRAGMA main.synchronous")) {
+                if (!durability.next() || durability.getInt(1) < 2) {
+                    throw new SQLException("Drawer recovery requires FULL durability");
+                }
+            }
+        }
+    }
+
+    private static void requireDatabase(Connection connection, Path database) throws SQLException, IOException {
+        if (!Files.isRegularFile(database, LinkOption.NOFOLLOW_LINKS) || !database.equals(database.toRealPath())) {
+            throw new IOException("Drawer recovery database path changed");
+        }
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery("PRAGMA database_list")) {
+            while (rows.next()) {
+                if ("main".equals(rows.getString("name"))) {
+                    String file = rows.getString("file");
+                    if (file != null && !file.isBlank() && database.equals(Path.of(file).toAbsolutePath().normalize())) return;
+                    break;
+                }
+            }
+        }
+        throw new SQLException("Drawer recovery connection is not bound to the expected database");
+    }
+
+    private static void verify(Connection connection, Path database, Path receipt, String authorization,
+                               DrawerTextureRowUpdate.ReceiptState expected, byte[] evidence, BooleanSupplier owned)
+        throws SQLException, IOException {
+        requireOwner(owned);
+        requireEvidence(receipt, evidence);
+        connection.setAutoCommit(false);
+        try {
+            if (DrawerTextureReceipt.inspect(connection, database, receipt,
+                DrawerRecoveryJournal.pathFor(database.getParent()), DrawerTemplateJournal.pathFor(database.getParent()),
+                authorization) != expected) throw new SQLException("Drawer recovery classification changed");
+            requireEvidence(receipt, evidence);
+            requireOwner(owned);
+        } catch (SQLException | IOException | RuntimeException | Error failure) {
+            try {
+                connection.rollback();
+            } catch (SQLException | RuntimeException | Error rollback) {
+                if (rollback != failure) failure.addSuppressed(rollback);
+            }
+            throw failure;
+        }
+        // Never turn auto-commit back on. These are dedicated read transactions.
+        connection.rollback();
+    }
+
+    private static void requireOwner(BooleanSupplier owned) throws IOException {
+        if (!owned.getAsBoolean()) throw new IOException("Drawer recovery ownership or authorization lost");
+    }
+
+    private static byte[] read(Path receipt) throws IOException {
+        if (!Files.isRegularFile(receipt, LinkOption.NOFOLLOW_LINKS) || Files.size(receipt) > MAX_BYTES) {
+            throw new IOException("Missing or oversized drawer recovery receipt");
+        }
+        try (var input = Files.newInputStream(receipt, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] bytes = input.readNBytes(MAX_BYTES + 1);
+            if (bytes.length == 0 || bytes.length > MAX_BYTES) throw new IOException("Invalid drawer recovery receipt size");
+            return bytes;
+        }
+    }
+
+    private static void requireEvidence(Path receipt, byte[] expected) throws IOException {
+        if (!MessageDigest.isEqual(expected, read(receipt))) throw new IOException("Drawer recovery evidence changed");
+    }
+}
