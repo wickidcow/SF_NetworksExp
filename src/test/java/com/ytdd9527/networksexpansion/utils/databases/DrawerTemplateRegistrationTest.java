@@ -423,6 +423,47 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void secondRuntimeCannotAcquireDrawerOwnerOrCreateBackup() throws Exception {
+        assertTrue(source.isOpen());
+        Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);
+        SQLException failure = assertThrows(SQLException.class, DataSource::new);
+        assertTrue(failure.getMessage().contains("exclusive Networks drawer database ownership"));
+        assertTrue(source.isOpen(), "A refused second startup must not retire the original connection");
+        assertFalse(Files.exists(directory.resolve("database-backups")));
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        assertFalse(source.isOpen());
+        Networks.getInstance().getConfig().set("database.startup-backups.enabled", false);
+        openRuntime();
+        assertTrue(source.isOpen());
+        assertTrue(Files.isRegularFile(directory.resolve(DrawerDatabaseLease.FILE_NAME)),
+            "The permanent owner lock must not be unlinked during shutdown");
+    }
+
+    @Test
+    void uncertainJdbcCloseRetainsExclusiveOwner() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        Field connectionField = field(DataSource.class, "connection");
+        Connection actual = (Connection) connectionField.get(source);
+        Connection uncertain = mock(Connection.class);
+        doThrow(new SQLException("injected close failure")).when(uncertain).close();
+        connectionField.set(source, uncertain);
+        try {
+            source.close();
+            assertSame(uncertain, connectionField.get(source));
+            SQLException failure = assertThrows(SQLException.class, DataSource::new);
+            assertTrue(failure.getMessage().contains("exclusive Networks drawer database ownership"));
+            assertFalse(actual.isClosed(), "Fixture's real database connection must still be open");
+        } finally {
+            connectionField.set(source, actual);
+        }
+        source.close();
+        assertFalse(source.isOpen());
+        openRuntime();
+        assertTrue(source.isOpen());
+    }
+
+    @Test
     void startupBackupIncludesPendingTemplateAndAmountRecoveryFiles() throws Exception {
         try (PausedWorker ignored = pauseWorker()) {
             int id = source.getItemId(token("backup", 5));

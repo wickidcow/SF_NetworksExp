@@ -49,6 +49,7 @@ public final class DataSource implements AutoCloseable {
     private final @NotNull Map<Integer, ItemStack> itemMap = new ConcurrentHashMap<>();
     private final @NotNull Map<String, String> environment = new ConcurrentHashMap<>();
     private Connection connection;
+    private DrawerDatabaseLease databaseLease;
     private int nextContainerId;
     private int nextItemId;
     private Path databaseFile;
@@ -67,7 +68,7 @@ public final class DataSource implements AutoCloseable {
             loadItemMap();
             loadEnvironment();
             initCounters();
-        } catch (ClassNotFoundException | SQLException | RuntimeException exception) {
+        } catch (ClassNotFoundException | SQLException | RuntimeException | LinkageError exception) {
             close();
             throw exception;
         }
@@ -450,16 +451,28 @@ public final class DataSource implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        if (connection == null) {
-            return;
+        if (connection != null) {
+            try {
+                connection.close();
+                if (!connection.isClosed()) {
+                    logger.severe("Networks drawer connection is still open; exclusive owner retained.");
+                    return;
+                }
+                connection = null;
+            } catch (SQLException | RuntimeException exception) {
+                logger.severe("Failed to confirm Networks drawer database close; exclusive owner retained.");
+                Debug.trace(exception);
+                return;
+            }
         }
-        try {
-            connection.close();
-        } catch (SQLException exception) {
-            logger.warning("Failed to close the Networks drawer database cleanly.");
-            Debug.trace(exception);
-        } finally {
-            connection = null;
+        if (databaseLease != null) {
+            try {
+                databaseLease.close();
+                databaseLease = null;
+            } catch (IOException | RuntimeException exception) {
+                logger.severe("Failed to release Networks drawer database ownership; restart required.");
+                Debug.trace(exception);
+            }
         }
     }
 
@@ -471,6 +484,13 @@ public final class DataSource implements AutoCloseable {
         }
 
         Path dataPath = dataFolder.toPath();
+        // Acquire the cooperative owner before backup, opening SQLite or inspecting
+        // recovery receipts. Keep it through shutdown until JDBC closure is confirmed.
+        try {
+            databaseLease = DrawerDatabaseLease.acquire(dataPath);
+        } catch (IOException exception) {
+            throw new SQLException("Could not acquire exclusive Networks drawer database ownership", exception);
+        }
         // Refuse before backup, schema changes, journal replay or cache publication.
         DrawerTextureStartupGuard.requireClear(dataPath);
         databaseFile = dataPath.resolve("CargoStorageUnits.db");
