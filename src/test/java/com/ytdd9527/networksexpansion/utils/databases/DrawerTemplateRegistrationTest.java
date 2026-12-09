@@ -376,6 +376,53 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void unresolvedTextureReceiptBlocksOrdinaryStartupBeforeAnyJournalReplay() throws Exception {
+        ItemStack original = token("existing", 13);
+        int existingId = source.getItemId(original);
+        assertTrue(queue.awaitDrained(5_000));
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7," + existingId + ",13)");
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        DataStorage.clearRuntimeCache();
+
+        int pendingId = 5000;
+        ItemStack pending = token("pending-template", 3);
+        Path templateJournal = DrawerTemplateJournal.pathFor(directory);
+        Path amountJournal = DrawerRecoveryJournal.pathFor(directory);
+        DrawerTemplateJournal.record(templateJournal, pendingId, DataSource.getBase64String(pending));
+        DrawerRecoveryJournal.writeSnapshot(amountJournal, Map.of(7, Map.of(existingId, 17)));
+        byte[] templateBefore = Files.readAllBytes(templateJournal);
+        byte[] amountBefore = Files.readAllBytes(amountJournal);
+        Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);
+
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        Path temporary = receipt.resolveSibling(receipt.getFileName() + ".tmp");
+        for (Path marker : List.of(receipt, temporary)) {
+            byte[] evidence = "unclassified fixture evidence".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Files.write(marker, evidence);
+            SQLException failure = assertThrows(SQLException.class, DataSource::new);
+            assertTrue(failure.getMessage().contains("Unresolved Networks drawer texture migration receipt"));
+            assertArrayEquals(evidence, Files.readAllBytes(marker));
+            assertArrayEquals(templateBefore, Files.readAllBytes(templateJournal));
+            assertArrayEquals(amountBefore, Files.readAllBytes(amountJournal));
+            assertFalse(Files.exists(directory.resolve("database-backups")));
+            assertEquals(1, templateRows());
+            assertEquals(original, payload(existingId));
+            assertEquals(13, storedAmount(7, existingId));
+            // Fixture-only cleanup, not a production receipt recovery path.
+            Files.delete(marker);
+        }
+
+        openRuntime();
+        DataStorage.replayRecoveryJournal();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(original, payload(existingId));
+        assertEquals(pending, payload(pendingId));
+        assertEquals(17, storedAmount(7, existingId));
+        assertEquals(2, templateRows());
+    }
+
+    @Test
     void startupBackupIncludesPendingTemplateAndAmountRecoveryFiles() throws Exception {
         try (PausedWorker ignored = pauseWorker()) {
             int id = source.getItemId(token("backup", 5));

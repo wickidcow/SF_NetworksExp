@@ -30,7 +30,7 @@ import java.util.Set;
  * the caller must own the database, directory and transaction throughout.
  */
 final class DrawerTextureReceipt {
-    static final String FILE_NAME = "CargoStorageUnits.texture-refresh.tsv";
+    static final String FILE_NAME = DrawerTextureStartupGuard.FILE_NAME;
     private static final String HEADER = "# Networks drawer numeric texture receipt v1";
     private static final String FOLDED_HEADER = "# Networks drawer numeric texture receipt v2";
     private static final int MAX_ROWS = 128;
