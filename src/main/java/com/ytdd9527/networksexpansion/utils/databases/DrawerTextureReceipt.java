@@ -2,12 +2,10 @@ package com.ytdd9527.networksexpansion.utils.databases;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -64,7 +62,7 @@ final class DrawerTextureReceipt {
         }
         var receipt = new Receipt(identity, authorization, snapshot(connection, changes), changes);
         byte[] payload = encode(receipt);
-        publish(target, payload);
+        DrawerTextureReceiptFiles.publish(target, payload);
         // A successful filesystem return alone does not authorize a mutation.
         // Read the actual receipt and recheck the transaction before returning.
         if (inspect(connection, database, target, amountJournal, templateJournal, authorization)
@@ -369,24 +367,4 @@ final class DrawerTextureReceipt {
         }
     }
 
-    private static void publish(Path target, byte[] payload) throws IOException {
-        Path temp = temporary(target);
-        // No fallback to non-atomic replacement and no best-effort fsync.
-        // Unsupported filesystems defer, retaining any incomplete evidence.
-        try (var file = FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-            ByteBuffer bytes = ByteBuffer.wrap(payload);
-            while (bytes.hasRemaining()) file.write(bytes);
-            file.force(true);
-        }
-        Files.createLink(target, temp); // Atomic no-overwrite publication.
-        forceDirectory(target.getParent());
-        Files.delete(temp);
-        forceDirectory(target.getParent());
-    }
-
-    private static void forceDirectory(Path directory) throws IOException {
-        try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-            channel.force(true);
-        }
-    }
 }

@@ -32,6 +32,7 @@ final class DrawerTextureReceiptArchive {
         Path temporary = active.resolveSibling(active.getFileName() + ".tmp");
         Path archive = active.resolveSibling(active.getFileName() + ".resolved-" + digest(verified));
         requireActive(active, temporary, verified, owned);
+        DrawerTextureReceiptFiles.forceDirectory(directory);
         // A prior interrupted retirement may have created the archive. Accept
         // only the same inode with the exact verified bytes; never overwrite.
         if (Files.notExists(archive, LinkOption.NOFOLLOW_LINKS)) {
@@ -43,14 +44,14 @@ final class DrawerTextureReceiptArchive {
         try (var file = FileChannel.open(archive, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
             file.force(true);
         }
-        forceDirectory(directory);
+        DrawerTextureReceiptFiles.forceDirectory(directory);
         requireActive(active, temporary, verified, owned);
         requireArchive(active, archive, verified);
         Files.delete(active);
         // If this fails, the durable archive remains; the caller must refuse
         // cache admission for this run. A crash can restore the active name,
         // which will be classified again by the recovery owner on restart.
-        forceDirectory(directory);
+        DrawerTextureReceiptFiles.forceDirectory(directory);
         if (!Files.notExists(active, LinkOption.NOFOLLOW_LINKS)
             || !Files.notExists(temporary, LinkOption.NOFOLLOW_LINKS)
             || !owned.getAsBoolean()) throw new IOException("Drawer receipt retirement ownership lost");
@@ -87,12 +88,6 @@ final class DrawerTextureReceiptArchive {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
-    }
-
-    private static void forceDirectory(Path directory) throws IOException {
-        try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-            channel.force(true);
         }
     }
 }
