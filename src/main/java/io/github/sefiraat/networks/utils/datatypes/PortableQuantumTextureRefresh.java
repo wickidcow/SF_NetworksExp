@@ -3,6 +3,7 @@ package io.github.sefiraat.networks.utils.datatypes;
 import com.jeff_media.morepersistentdatatypes.DataType;
 import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.Nullable;
@@ -35,8 +36,8 @@ final class PortableQuantumTextureRefresh {
             return result(Status.NOT_APPLICABLE);
         }
         try {
-            ItemStack before = outer.clone();
-            ItemStack candidate = before.clone();
+            ItemStack before = exactClone(outer);
+            ItemStack candidate = exactClone(before);
             var meta = candidate.getItemMeta();
             var root = meta.getPersistentDataContainer();
             var owners = present(root, storageKeys);
@@ -57,10 +58,10 @@ final class PortableQuantumTextureRefresh {
 
             // Neither the original payload nor the original decoded item is
             // passed to the callback. Null is a refusal, not a repair.
-            ItemStack original = decoded.clone();
-            ItemStack proposed = authorize.apply(original.clone());
+            ItemStack original = exactClone(decoded);
+            ItemStack proposed = authorize.apply(exactClone(original));
             if (proposed == null) return result(Status.DEFERRED);
-            if (original.equals(proposed)) return result(Status.NO_CHANGE);
+            if (sameExactStack(original, proposed)) return result(Status.NO_CHANGE);
             if (!onlyFirstFloatChanged(original, proposed)) return result(Status.DEFERRED);
 
             // Preserve the complete original primitive container, including
@@ -69,8 +70,8 @@ final class PortableQuantumTextureRefresh {
             // alias names and numeric widths, which is not this operation.
             byte[] originalBytes = stableBytes(payload);
             var rewritten = copy(payload);
-            rewritten.set(itemKey, DataType.ITEM_STACK, proposed.clone());
-            if (!Objects.equals(rewritten.get(itemKey, DataType.ITEM_STACK), proposed)
+            rewritten.set(itemKey, DataType.ITEM_STACK, exactClone(proposed));
+            if (!sameExactStack(proposed, rewritten.get(itemKey, DataType.ITEM_STACK))
                     || !sameExceptTemplate(payload, rewritten, itemKey)) return result(Status.DEFERRED);
             root.set(ownerKey, PersistentDataType.TAG_CONTAINER, rewritten);
             if (!candidate.setItemMeta(meta)) return result(Status.DEFERRED);
@@ -81,12 +82,13 @@ final class PortableQuantumTextureRefresh {
             var readback = candidate.getItemMeta().getPersistentDataContainer()
                 .get(ownerKey, PersistentDataType.TAG_CONTAINER);
             if (readback == null || !Arrays.equals(stableBytes(rewritten), stableBytes(readback))
+                    || !sameExactStack(proposed, readback.get(itemKey, DataType.ITEM_STACK))
                     || !Arrays.equals(originalBytes, stableBytes(payload))) return result(Status.DEFERRED);
-            ItemStack reversed = candidate.clone();
+            ItemStack reversed = exactClone(candidate);
             var reversedMeta = reversed.getItemMeta();
             reversedMeta.getPersistentDataContainer().set(ownerKey, PersistentDataType.TAG_CONTAINER, payload);
-            if (!reversed.setItemMeta(reversedMeta) || !reversed.equals(before)
-                    || !outer.equals(before)) return result(Status.DEFERRED);
+            if (!reversed.setItemMeta(reversedMeta) || !sameExactStack(before, reversed)
+                    || !sameExactStack(before, outer)) return result(Status.DEFERRED);
             return new Result(Status.READY, candidate);
         } catch (IOException | RuntimeException | LinkageError unreadable) {
             return result(Status.DEFERRED);
@@ -125,13 +127,37 @@ final class PortableQuantumTextureRefresh {
         return Arrays.equals(stableBytes(oldRest), stableBytes(newRest));
     }
 
+    private static ItemStack exactClone(ItemStack original) {
+        ItemStack copy = original.clone();
+        if (!sameExactStack(original, copy)) {
+            throw new IllegalStateException("Portable storage clone lost item metadata");
+        }
+        return copy;
+    }
+
+    private static boolean sameExactStack(ItemStack expected, @Nullable ItemStack actual) {
+        return actual != null && expected.getType() == actual.getType()
+                && expected.getAmount() == actual.getAmount() && expected.equals(actual)
+                && sameModelState(expected.getItemMeta(), actual.getItemMeta());
+    }
+
+    static boolean sameModelState(@Nullable ItemMeta first, @Nullable ItemMeta second) {
+        if (first == null || second == null) return first == second;
+        if (first.hasCustomModelDataComponent() != second.hasCustomModelDataComponent()) return false;
+        if (!first.hasCustomModelDataComponent()) return true;
+        var a = first.getCustomModelDataComponent();
+        var b = second.getCustomModelDataComponent();
+        return a.getFloats().equals(b.getFloats())
+                && a.getFlags().equals(b.getFlags())
+                && a.getStrings().equals(b.getStrings())
+                && a.getColors().equals(b.getColors());
+    }
+
     static boolean onlyFirstFloatChanged(ItemStack before, ItemStack after) {
         if (before.getType() != after.getType() || before.getAmount() != after.getAmount()
                 || !before.hasItemMeta() || !after.hasItemMeta()) return false;
-        var a = before.clone();
-        var b = after.clone();
-        var am = a.getItemMeta();
-        var bm = b.getItemMeta();
+        var am = before.getItemMeta();
+        var bm = after.getItemMeta();
         var oldModel = am.getCustomModelDataComponent();
         var newModel = bm.getCustomModelDataComponent();
         var oldFloats = oldModel.getFloats();
@@ -143,8 +169,9 @@ final class PortableQuantumTextureRefresh {
                 || !oldModel.getFlags().equals(newModel.getFlags())
                 || !oldModel.getStrings().equals(newModel.getStrings())
                 || !oldModel.getColors().equals(newModel.getColors())) return false;
-        am.setCustomModelDataComponent(null);
-        bm.setCustomModelDataComponent(null);
-        return a.setItemMeta(am) && b.setItemMeta(bm) && a.equals(b);
+        ItemStack restored = exactClone(after);
+        var restoredMeta = restored.getItemMeta();
+        restoredMeta.setCustomModelDataComponent(am.hasCustomModelDataComponent() ? oldModel : null);
+        return restored.setItemMeta(restoredMeta) && sameExactStack(before, restored);
     }
 }

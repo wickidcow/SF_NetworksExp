@@ -1,5 +1,6 @@
 package networksprobe;
 
+import com.jeff_media.morepersistentdatatypes.DataType;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import com.ytdd9527.networksexpansion.implementation.machines.manual.ItemDifferenter;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.function.UnaryOperator;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -78,6 +80,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 verifyCrossVersionMapTint(phase);
                 MetadataCompatibilityProbe.verify(this, phase);
                 verifyNativeVanillaCustomModels(phase);
+                verifyNativePortableQuantumTextureRefresh(phase);
                 verifyNativeHistoricalNameIdentity(phase);
                 if ("seed".equals(phase)) {
                     seed();
@@ -678,6 +681,126 @@ public final class QuantumRestartProbe extends JavaPlugin {
             + (actual == null ? "null" : actual.getKey())
             + ", expectedKey=" + DamageTypeTags.IS_FIRE.getKey()
             + ", legacyEquals=" + Objects.equals(actual, DamageTypeTags.IS_FIRE);
+    }
+
+    /** Real portable storage payload and codec; do not infer this from MockBukkit's legacy model field. */
+    private void verifyNativePortableQuantumTextureRefresh(String phase) throws Exception {
+        var legacy = new NamespacedKey("networks-changed", "quantum_storage");
+        var current = new NamespacedKey("networks", "quantum_storage");
+        var oldItem = new NamespacedKey("networks-changed", "item");
+        var itemKey = new NamespacedKey("networks", "item");
+        var amount = new NamespacedKey("networks-changed", "amount");
+        var limit = new NamespacedKey("networks-changed", "max_amount");
+        var voidKey = new NamespacedKey("networks-changed", "void");
+        var extra = new NamespacedKey("historical-addon", "extra");
+        var originalFile = getDataFolder().toPath().getParent().resolve("native-portable-model-before.bin");
+        var repairedFile = getDataFolder().toPath().getParent().resolve("native-portable-model-after.bin");
+        ItemStack original;
+        if ("seed".equals(phase)) {
+            ItemStack token = new ItemStack(Material.NETHERITE_SWORD);
+            token.editMeta(meta -> {
+                var model = meta.getCustomModelDataComponent();
+                model.setFloats(List.of(2305143F, 19.25F));
+                model.setFlags(List.of(true, false));
+                model.setStrings(List.of("historical-tail"));
+                model.setColors(List.of(Color.RED));
+                meta.setCustomModelDataComponent(model);
+                meta.getPersistentDataContainer().set(extra, PersistentDataType.STRING, "inner-owner");
+            });
+            require(token.getItemMeta().getCustomModelDataComponent().getFloats()
+                .equals(List.of(2305143F, 19.25F)), "Native portable model seed lost floats");
+            original = new ItemStack(Material.CHEST);
+            original.editMeta(meta -> {
+                var root = meta.getPersistentDataContainer();
+                var payload = root.getAdapterContext().newPersistentDataContainer();
+                payload.set(oldItem, DataType.ITEM_STACK, token);
+                payload.set(amount, PersistentDataType.INTEGER, 17);
+                payload.set(limit, PersistentDataType.LONG, 9_000_000_009L);
+                payload.set(voidKey, PersistentDataType.BYTE, (byte) 1);
+                payload.set(extra, PersistentDataType.INTEGER_ARRAY, new int[]{7, 9, 0});
+                root.set(legacy, PersistentDataType.TAG_CONTAINER, payload);
+                root.set(extra, PersistentDataType.STRING, "outer-owner");
+            });
+        } else if ("verify".equals(phase)) {
+            original = ItemStack.deserializeBytes(Files.readAllBytes(originalFile));
+        } else {
+            throw new AssertionError("Unknown portable model test phase");
+        }
+        var ownerKeys = List.of(current, current, legacy);
+        var itemKeys = List.of(itemKey, oldItem);
+        Class<?> type = Class.forName("io.github.sefiraat.networks.utils.datatypes.PortableQuantumTextureRefresh");
+        Method prepare = type.getDeclaredMethod("prepare", ItemStack.class, List.class, List.class, UnaryOperator.class);
+        prepare.setAccessible(true);
+        byte[] beforeBytes = original.serializeAsBytes();
+        UnaryOperator<ItemStack> update = item -> {
+            var meta = item.getItemMeta();
+            var model = meta.getCustomModelDataComponent();
+            require(model.getFloats().equals(List.of(2305143F, 19.25F))
+                    || model.getFloats().equals(List.of(2302210F, 19.25F)),
+                "Portable ITEM_STACK codec or clone dropped the historical model");
+            model.setFloats(List.of(2302210F, 19.25F));
+            meta.setCustomModelDataComponent(model);
+            require(item.setItemMeta(meta), "Native portable template refused the model");
+            return item;
+        };
+        Object result = prepare.invoke(null, original, ownerKeys, itemKeys, update);
+        Method status = result.getClass().getDeclaredMethod("status");
+        Method candidate = result.getClass().getDeclaredMethod("candidate");
+        status.setAccessible(true);
+        candidate.setAccessible(true);
+        require("READY".equals(status.invoke(result).toString()),
+            "Native historical portable migration did not prepare: " + status.invoke(result));
+        ItemStack repaired = (ItemStack) candidate.invoke(result);
+        require(repaired != null && repaired.getAmount() == original.getAmount()
+                && Arrays.equals(beforeBytes, original.serializeAsBytes()),
+            "Portable preparation changed the original or its outer quantity");
+        var root = repaired.getItemMeta().getPersistentDataContainer();
+        require(!root.has(current) && "outer-owner".equals(root.get(extra, PersistentDataType.STRING)),
+            "Portable preparation changed owner alias or foreign outer metadata");
+        var payload = root.get(legacy, PersistentDataType.TAG_CONTAINER);
+        require(payload != null && !payload.has(itemKey)
+                && Integer.valueOf(17).equals(payload.get(amount, PersistentDataType.INTEGER))
+                && Long.valueOf(9_000_000_009L).equals(payload.get(limit, PersistentDataType.LONG))
+                && Byte.valueOf((byte) 1).equals(payload.get(voidKey, PersistentDataType.BYTE))
+                && Arrays.equals(new int[]{7, 9, 0}, payload.get(extra, PersistentDataType.INTEGER_ARRAY)),
+            "Portable preparation changed typed ledger or unknown extension");
+        ItemStack token = payload.get(oldItem, DataType.ITEM_STACK);
+        require(token != null && token.getType() == Material.NETHERITE_SWORD && token.getAmount() == 1,
+            "Portable template material or quantity changed");
+        var model = token.getItemMeta().getCustomModelDataComponent();
+        require(model.getFloats().equals(List.of(2302210F, 19.25F))
+                && model.getFlags().equals(List.of(true, false))
+                && model.getStrings().equals(List.of("historical-tail"))
+                && model.getColors().equals(List.of(Color.RED))
+                && "inner-owner".equals(token.getItemMeta().getPersistentDataContainer()
+                    .get(extra, PersistentDataType.STRING)),
+            "Portable template lost protected model lanes or PDC");
+        Object again = prepare.invoke(null, repaired, ownerKeys, itemKeys, update);
+        require("NO_CHANGE".equals(status.invoke(again).toString()), "Portable migration is not idempotent");
+        Object refused = prepare.invoke(null, original, ownerKeys, itemKeys,
+            (UnaryOperator<ItemStack>) item -> {
+                item.setAmount(2);
+                return item;
+            });
+        require("DEFERRED".equals(status.invoke(refused).toString())
+                && Arrays.equals(beforeBytes, original.serializeAsBytes()),
+            "Portable migration accepted a quantity change");
+        if ("seed".equals(phase)) {
+            Files.write(originalFile, beforeBytes);
+            Files.write(repairedFile, repaired.serializeAsBytes());
+        } else {
+            ItemStack persisted = ItemStack.deserializeBytes(Files.readAllBytes(repairedFile));
+            var persistedPayload = persisted.getItemMeta().getPersistentDataContainer()
+                .get(legacy, PersistentDataType.TAG_CONTAINER);
+            require(persisted.equals(repaired) && persistedPayload != null
+                    && Arrays.equals(payload.serializeToBytes(), persistedPayload.serializeToBytes()),
+                "Portable repaired data differed after a separate JVM restart");
+            Object persistedNoOp = prepare.invoke(null, persisted, ownerKeys, itemKeys, update);
+            require("NO_CHANGE".equals(status.invoke(persistedNoOp).toString()),
+                "Persisted portable model was not recognized after restart");
+        }
+        getLogger().info("NATIVE PORTABLE QUANTUM MODEL REFRESH PASS phase=" + phase
+            + " legacyAliases=true typedLedger=true allModelLanes=true originalUnchanged=true");
     }
 
     /**

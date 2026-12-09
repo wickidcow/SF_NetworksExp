@@ -235,6 +235,9 @@ jobs:
           path: |
             build/purpur-1.21.11-restart/inputs.json
             build/purpur-1.21.11-restart/native-quantum-long-restart-evidence.json
+            build/purpur-1.21.11-restart/native-portable-model-evidence.json
+            build/purpur-1.21.11-restart/plugins/native-portable-model-before.bin
+            build/purpur-1.21.11-restart/plugins/native-portable-model-after.bin
             build/purpur-1.21.11-restart/plugins/native-quantum-long-template.bin
             build/purpur-1.21.11-restart/native-fire-evidence.json
             build/purpur-1.21.11-restart/native-map-compatibility-evidence.json
@@ -342,6 +345,9 @@ jobs:
           path: |
             build/paper-26.3-restart/inputs.json
             build/paper-26.3-restart/native-quantum-long-restart-evidence.json
+            build/paper-26.3-restart/native-portable-model-evidence.json
+            build/paper-26.3-restart/plugins/native-portable-model-before.bin
+            build/paper-26.3-restart/plugins/native-portable-model-after.bin
             build/paper-26.3-restart/plugins/native-quantum-long-template.bin
             build/paper-26.3-restart/native-fire-evidence.json
             build/paper-26.3-restart/native-map-compatibility-evidence.json
@@ -464,6 +470,9 @@ jobs:
             build/paper-26.3-194-runtime/plugins/crafter-display-result.txt
             build/paper-26.3-194-restart/inputs.json
             build/paper-26.3-194-restart/native-quantum-long-restart-evidence.json
+            build/paper-26.3-194-restart/native-portable-model-evidence.json
+            build/paper-26.3-194-restart/plugins/native-portable-model-before.bin
+            build/paper-26.3-194-restart/plugins/native-portable-model-after.bin
             build/paper-26.3-194-restart/plugins/native-quantum-long-template.bin
             build/paper-26.3-194-restart/native-fire-evidence.json
             build/paper-26.3-194-restart/native-map-compatibility-evidence.json
