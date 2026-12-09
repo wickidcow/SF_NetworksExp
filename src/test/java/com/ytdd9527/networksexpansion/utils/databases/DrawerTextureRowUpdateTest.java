@@ -257,6 +257,60 @@ class DrawerTextureRowUpdateTest {
     }
 
     @Test
+    void ledgerBudgetRejectsOversizedFieldsAndUsesRawBytesWithoutMutation() throws Exception {
+        try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
+            DrawerTextureAdmission.requireLedgerBudget(connection);
+            sql.execute("UPDATE Container SET LastLocation=printf('%.*c', 33*1024*1024, 'x') WHERE ContainerID='1'");
+            var amount = directory.resolve("amount.tsv");
+            var templates = directory.resolve("templates.tsv");
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireLedgerBudget(connection));
+            connection.setAutoCommit(false);
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireSupported(connection, amount, templates));
+            try (var result = sql.executeQuery("SELECT length(LastLocation) FROM Container WHERE ContainerID='1'")) {
+                assertTrue(result.next());
+                assertEquals(33L*1024*1024, result.getLong(1));
+            }
+            connection.rollback();
+            connection.setAutoCommit(true);
+            sql.execute("UPDATE Container SET LastLocation='placed' WHERE ContainerID='1'");
+            sql.execute("UPDATE Environment SET VarValue=zeroblob(1048576)");
+            DrawerTextureAdmission.requireLedgerBudget(connection);
+            sql.execute("UPDATE Environment SET VarValue=zeroblob(1048577)");
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireLedgerBudget(connection));
+            sql.execute("UPDATE Environment SET VarValue='13'");
+            sql.execute("UPDATE Container SET LastLocation='x' || char(0) || printf('%.*c', 1048575, 'x') WHERE ContainerID='1'");
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireLedgerBudget(connection));
+            try (var result = sql.executeQuery("SELECT length(LastLocation), length(CAST(LastLocation AS BLOB)) FROM Container WHERE ContainerID='1'")) {
+                assertTrue(result.next());
+                assertEquals(1, result.getLong(1));
+                assertEquals(1048577L, result.getLong(2));
+            }
+            assertEquals("2147483647", rows(connection, DataTables.ITEM_STORED).getFirst().get(2));
+        }
+    }
+
+    @Test
+    void ledgerRowAndByteBudgetsAreSharedAcrossTables() throws Exception {
+        try (var connection = seedTemporary(false); var sql = connection.createStatement()) {
+            int extra = DrawerTextureAdmission.MAX_LEDGER_ROWS - 7;
+            sql.execute("WITH RECURSIVE x(i) AS (VALUES(100) UNION ALL SELECT i+1 FROM x WHERE i<"
+                + (99 + extra) + ") INSERT INTO ItemStored SELECT '1', CAST(i AS TEXT), '1' FROM x");
+            DrawerTextureAdmission.requireLedgerBudget(connection);
+            sql.execute("INSERT INTO Environment VALUES ('extra','1')");
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireLedgerBudget(connection));
+            sql.execute("DELETE FROM Environment WHERE VarName='extra'");
+            sql.execute("DELETE FROM ItemStored WHERE CAST(ItemID AS INTEGER)>=100");
+            sql.execute("WITH RECURSIVE x(i) AS (VALUES(100) UNION ALL SELECT i+1 FROM x WHERE i<132)"
+                + " INSERT INTO Container SELECT CAST(i AS TEXT), 'owner', 1, 0, zeroblob(1048576) FROM x");
+            assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireLedgerBudget(connection));
+            try (var count = sql.executeQuery("SELECT count(*) FROM Container")) {
+                assertTrue(count.next());
+                assertEquals(35, count.getLong(1));
+            }
+        }
+    }
+
+    @Test
     void sharedRowUpdatePreservesAllOwnerStockAndCounterRowsAfterReopen() throws Exception {
         String url = "jdbc:sqlite:" + directory.resolve("drawer.db");
         List<List<List<String>>> owners;
