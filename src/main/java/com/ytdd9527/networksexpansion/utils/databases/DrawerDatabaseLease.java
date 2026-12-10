@@ -3,14 +3,17 @@ package com.ytdd9527.networksexpansion.utils.databases;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Properties;
 import java.util.UUID;
@@ -32,16 +35,19 @@ final class DrawerDatabaseLease implements AutoCloseable {
     private final Properties registry;
     private final FileChannel channel;
     private final FileLock lock;
+    private final Object lockFileKey;
     private boolean closed;
+    private boolean ownershipLost;
 
     private DrawerDatabaseLease(Path directory, String property, String token,
-                                Properties registry, FileChannel channel, FileLock lock) {
+                                Properties registry, FileChannel channel, FileLock lock, Object lockFileKey) {
         this.directory = directory;
         this.property = property;
         this.token = token;
         this.registry = registry;
         this.channel = channel;
         this.lock = lock;
+        this.lockFileKey = lockFileKey;
     }
 
     static DrawerDatabaseLease acquire(Path dataDirectory) throws IOException {
@@ -62,18 +68,21 @@ final class DrawerDatabaseLease implements AutoCloseable {
         FileChannel channel = null;
         try {
             Path file = directory.resolve(FILE_NAME);
-            if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)
-                    && !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Drawer owner lock is not an ordinary file");
+            if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    Files.createFile(file);
+                } catch (FileAlreadyExistsException concurrentCreation) {
+                    // A separate process may have created the permanent path.
+                }
             }
-            channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                LinkOption.NOFOLLOW_LINKS);
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Drawer owner lock changed during open");
-            }
+            Object key = ordinaryFileKey(file);
+            channel = FileChannel.open(file, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
             FileLock lock = channel.tryLock();
             if (lock == null) throw new IOException("Networks drawer database is owned by another process");
-            DrawerDatabaseLease lease = new DrawerDatabaseLease(directory, property, token, registry, channel, lock);
+            if (!Objects.equals(key, ordinaryFileKey(file))) {
+                throw new IOException("Drawer owner lock changed during open");
+            }
+            DrawerDatabaseLease lease = new DrawerDatabaseLease(directory, property, token, registry, channel, lock, key);
             synchronized (registry) {
                 ACTIVE.put(property, lease);
             }
@@ -93,14 +102,32 @@ final class DrawerDatabaseLease implements AutoCloseable {
     }
 
     synchronized boolean owns(Path dataDirectory) {
-        if (closed || !channel.isOpen() || !lock.isValid()) return false;
+        if (closed || ownershipLost) return false;
         try {
-            return System.getProperties() == registry && token.equals(registry.getProperty(property))
-                    && directory.equals(dataDirectory.toRealPath())
-                    && Files.isRegularFile(directory.resolve(FILE_NAME), LinkOption.NOFOLLOW_LINKS);
+            // A query about another directory is not a loss of this lease.
+            if (!directory.equals(dataDirectory.toRealPath())) return false;
         } catch (IOException | RuntimeException failure) {
+            if (directory.equals(dataDirectory.toAbsolutePath().normalize())) ownershipLost = true;
             return false;
         }
+        try {
+            if (channel.isOpen() && lock.isValid() && System.getProperties() == registry
+                && token.equals(registry.getProperty(property))
+                && Objects.equals(lockFileKey, ordinaryFileKey(directory.resolve(FILE_NAME)))) return true;
+        } catch (IOException | RuntimeException failure) {
+            // Missing, inaccessible or replaced lock path: fail closed below.
+        }
+        // Once observed, loss cannot be reversed by restoring the old pathname.
+        ownershipLost = true;
+        return false;
+    }
+
+    private static Object ordinaryFileKey(Path file) throws IOException {
+        var attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile()) throw new IOException("Drawer owner lock is not an ordinary file");
+        // Providers without a stable file key retain only cooperative lock checks.
+        // They must not be treated as proof of durable texture migration.
+        return attrs.fileKey();
     }
 
     @Override

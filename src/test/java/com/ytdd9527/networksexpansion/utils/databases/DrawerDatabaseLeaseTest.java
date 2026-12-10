@@ -50,4 +50,44 @@ class DrawerDatabaseLeaseTest {
             assertFalse(second.owns(directory));
         }
     }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void replacedLockCannotRetainOrRegainObservedOwnership() throws Exception {
+        Path lock = directory.resolve(DrawerDatabaseLease.FILE_NAME);
+        Path original = directory.resolve("original-lock");
+        Path database = directory.resolve("CargoStorageUnits.db");
+        byte[] before = {1, 4, 9};
+        Files.write(database, before);
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertTrue(lease.owns(directory));
+            assertFalse(lease.owns(Files.createDirectory(directory.resolve("other"))));
+            assertTrue(lease.owns(directory));
+            Files.move(lock, original);
+            Files.createFile(lock);
+            assertFalse(lease.owns(directory));
+            Files.delete(lock);
+            Files.move(original, lock);
+            assertFalse(lease.owns(directory));
+            assertThrows(IOException.class, () -> DrawerDatabaseLease.acquire(directory));
+            assertArrayEquals(before, Files.readAllBytes(database));
+        }
+        try (var newLease = DrawerDatabaseLease.acquire(directory)) {
+            assertTrue(newLease.owns(directory));
+        }
+        assertArrayEquals(before, Files.readAllBytes(database));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void missingLockCannotRegainObservedOwnershipWhenRestored() throws Exception {
+        Path lock = directory.resolve(DrawerDatabaseLease.FILE_NAME);
+        Path original = directory.resolve("original-lock");
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            Files.move(lock, original);
+            assertFalse(lease.owns(directory));
+            Files.move(original, lock);
+            assertFalse(lease.owns(directory));
+        }
+    }
 }
