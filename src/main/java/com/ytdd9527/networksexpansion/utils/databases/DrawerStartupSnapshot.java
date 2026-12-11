@@ -1,0 +1,65 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import java.io.IOException;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** Read complete persisted identities before publishing a drawer cache. */
+final class DrawerStartupSnapshot {
+    @FunctionalInterface
+    interface Decoder<T> {
+        T decode(String payload) throws IOException, ClassNotFoundException;
+    }
+
+    private DrawerStartupSnapshot() { }
+
+    static <T> Map<Integer, T> templates(Connection connection, Decoder<T> decoder) throws SQLException {
+        Map<Integer, T> snapshot = new LinkedHashMap<>();
+        try (var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ItemID, Item FROM main.ItemStack")) {
+            while (rows.next()) {
+                int id = canonicalId(rows.getString(1));
+                String payload = rows.getString(2);
+                if (payload == null || snapshot.containsKey(id)) {
+                    throw new SQLException("Invalid or duplicate Networks drawer template: " + id);
+                }
+                T item;
+                try {
+                    item = decoder.decode(payload);
+                } catch (IOException | ClassNotFoundException | RuntimeException failure) {
+                    throw new SQLException("Could not decode Networks drawer template: " + id, failure);
+                }
+                if (item == null) throw new SQLException("Missing Networks drawer template: " + id);
+                snapshot.put(id, item);
+            }
+        }
+        return snapshot;
+    }
+
+    static Map<String, String> environment(Connection connection) throws SQLException {
+        Map<String, String> snapshot = new LinkedHashMap<>();
+        try (var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT VarName, VarValue FROM main.Environment")) {
+            while (rows.next()) {
+                String key = rows.getString(1);
+                String value = rows.getString(2);
+                if (key == null || value == null || snapshot.putIfAbsent(key, value) != null) {
+                    throw new SQLException("Invalid or duplicate Networks environment entry");
+                }
+            }
+        }
+        return snapshot;
+    }
+
+    static int canonicalId(String value) throws SQLException {
+        try {
+            int id = Integer.parseInt(value);
+            if (id >= 0 && Integer.toString(id).equals(value)) return id;
+        } catch (NumberFormatException ignored) {
+            // Never allow JDBC getInt to collapse malformed or out-of-range keys.
+        }
+        throw new SQLException("Noncanonical Networks drawer template ID");
+    }
+}

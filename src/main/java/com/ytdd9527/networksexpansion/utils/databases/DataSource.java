@@ -705,30 +705,12 @@ public final class DataSource implements AutoCloseable {
         }
     }
 
-    private void loadItemMap() {
-        executeQuery("SELECT Item, ItemID FROM " + DataTables.ITEM_STACK + ";", result -> {
-            try {
-                while (result.next()) {
-                    itemMap.put(result.getInt("ItemID"), getItemStack(result.getString("Item")));
-                }
-            } catch (SQLException | IOException | ClassNotFoundException exception) {
-                logger.warning(Lang.getString("messages.data-saving.error-occurred-when-loading-itemstack"));
-                Debug.trace(exception);
-            }
-        });
+    private void loadItemMap() throws SQLException {
+        itemMap.putAll(DrawerStartupSnapshot.templates(connection, DataSource::getItemStack));
     }
 
-    private void loadEnvironment() {
-        executeQuery("SELECT VarName, VarValue FROM " + DataTables.ENVIRONMENT + ";", result -> {
-            try {
-                while (result.next()) {
-                    environment.put(result.getString(1), result.getString(2));
-                }
-            } catch (SQLException exception) {
-                logger.warning(Lang.getString("messages.data-saving.error-occurred-when-loading-environment-var"));
-                Debug.trace(exception);
-            }
-        });
+    private void loadEnvironment() throws SQLException {
+        environment.putAll(DrawerStartupSnapshot.environment(connection));
     }
 
     private void initCounters() throws SQLException {
@@ -861,13 +843,4 @@ public final class DataSource implements AutoCloseable {
         }
     }
 
-    private void executeQuery(@NotNull String sql, @NotNull Consumer<ResultSet> usage) {
-        try (Statement statement = connection.createStatement();
-             ResultSet result = statement.executeQuery(sql)) {
-            usage.accept(result);
-        } catch (SQLException exception) {
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-executing-query"));
-            Debug.trace(exception);
-        }
-    }
 }

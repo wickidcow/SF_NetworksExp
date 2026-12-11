@@ -423,6 +423,74 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void corruptPersistedTemplateRefusesStartupAndPreservesBothBalances() throws Exception {
+        ItemStack original = token("healthy", 13);
+        int id = source.getItemId(original);
+        assertTrue(queue.awaitDrained(5_000));
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        int corruptId = 5000;
+        sql("INSERT INTO ItemStack (ItemID, Item) VALUES ('5000', 'AA==')");
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7," + id + ",13),(7,5000,27)");
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Could not decode Networks drawer template: " + corruptId));
+        assertEquals(2, templateRows());
+        assertEquals(original, payload(id));
+        assertEquals(13, storedAmount(7, id));
+        assertEquals(27, storedAmount(7, corruptId));
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var row = statement.executeQuery("SELECT Item FROM ItemStack WHERE ItemID='5000'")) {
+            assertTrue(row.next());
+            assertEquals("AA==", row.getString(1));
+        }
+        // Disposable fixture recovery using the known original, never guessed production data.
+        sql("DELETE FROM ItemStack WHERE ItemID='5000'");
+        ItemStack recovered = token("known-original", 4);
+        insertTemplate(corruptId, recovered);
+        openRuntime();
+        assertEquals(recovered, payload(corruptId));
+        assertEquals(27, storedAmount(7, corruptId));
+        assertEquals(id, source.getItemId(original));
+        assertEquals(corruptId, source.getItemId(recovered));
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(2, templateRows());
+    }
+
+    @Test
+    void aliasedPersistedTemplateIdsCannotCollapseIntoOneRuntimeIdentity() throws Exception {
+        ItemStack original = token("canonical", 11);
+        int id = source.getItemId(original);
+        assertTrue(queue.awaitDrained(5_000));
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        String alias = "0" + id;
+        ItemStack other = token("different-owner-data", 3);
+        String serialized = DataSource.getBase64String(other);
+        try (Connection connection = connection();
+             var row = connection.prepareStatement("INSERT INTO ItemStack (ItemID,Item) VALUES (?,?)")) {
+            row.setString(1, alias);
+            row.setString(2, serialized);
+            assertEquals(1, row.executeUpdate());
+        }
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7,'" + id + "',11),(7,'" + alias + "',29)");
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Noncanonical Networks drawer template ID"));
+        assertEquals(2, templateRows());
+        assertEquals(original, payload(id));
+        assertEquals(11, storedAmount(7, id));
+        try (Connection connection = connection();
+             var row = connection.prepareStatement("SELECT i.Item,s.Amount FROM ItemStack i JOIN ItemStored s ON i.ItemID=s.ItemID WHERE i.ItemID=?")) {
+            row.setString(1, alias);
+            try (var data = row.executeQuery()) {
+                assertTrue(data.next());
+                assertEquals(serialized, data.getString(1));
+                assertEquals(29, data.getInt(2));
+                assertFalse(data.next());
+            }
+        }
+    }
+
+    @Test
     void secondRuntimeCannotAcquireDrawerOwnerOrCreateBackup() throws Exception {
         assertTrue(source.isOpen());
         Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);
