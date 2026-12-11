@@ -562,18 +562,27 @@ public final class DataSource implements AutoCloseable {
             statement.execute(DataTables.ITEM_STORED_CREATION);
             statement.execute(DataTables.ENVIRONMENT_CREATION);
 
+            // A pre-existing index does not establish that its textual keys or amounts
+            // can be represented by the runtime. Validate both indexed and legacy rows.
+            // Preserve canonical orphan references: initCounters reserves their IDs.
+            try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM main.ItemStored WHERE "
+                + invalidFoldField("ContainerID") + " OR " + invalidFoldField("ItemID")
+                + " OR " + invalidFoldField("Amount") + " LIMIT 1;")) {
+                if (invalid.next()) {
+                    throw new SQLException("Invalid legacy Networks stock identity or amount; original rows retained");
+                }
+            }
+            try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM main.Container WHERE "
+                + invalidFoldField("ContainerID") + " LIMIT 1;")) {
+                if (invalid.next()) {
+                    throw new SQLException("Invalid Networks container identity; original rows retained");
+                }
+            }
+
             if (!hasIndex(DataTables.ITEM_STORED_UNIQUE_INDEX)) {
                 // Older Networks builds could write duplicate rows for one container/item pair.
                 // Merge them transactionally before adding the uniqueness guarantee.
-                // SQLite CAST accepts numeric prefixes and SUM can exceed the runtime int range.
-                // Refuse ambiguous legacy records before any stock is deleted or rewritten.
-                try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM ItemStored WHERE "
-                    + invalidFoldField("ContainerID") + " OR " + invalidFoldField("ItemID")
-                    + " OR " + invalidFoldField("Amount") + " LIMIT 1;")) {
-                    if (invalid.next()) {
-                        throw new SQLException("Invalid legacy Networks stock identity or amount; original rows retained");
-                    }
-                }
+                // SQLite SUM can exceed the runtime int range.
                 statement.execute("DROP TABLE IF EXISTS temp.Networks_ItemStored_Merged;");
                 statement.execute("CREATE TEMP TABLE Networks_ItemStored_Merged AS "
                     + "SELECT ContainerID, ItemID, SUM(CAST(Amount AS INTEGER)) AS Amount "

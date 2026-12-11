@@ -536,6 +536,63 @@ class DrawerTemplateRegistrationTest {
         }
     }
 
+    @Test
+    void indexedStockRejectsMalformedAmountsWithoutRewritingRows() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES ('7','1','2147483648')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void indexedStockRejectsAliasedKeysWithoutRewritingRows() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES ('7','1','11'),('7','01','29')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void aliasedContainerIdentityCannotBeAdmitted() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO Container VALUES ('1','00000000-0000-0000-0000-000000000001',0,0,''),"
+            + "('01','00000000-0000-0000-0000-000000000002',0,0,'')");
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks container identity"));
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ContainerID, PlayerUUID FROM Container ORDER BY ContainerID")) {
+            assertTrue(rows.next());
+            assertEquals("01", rows.getString(1));
+            assertEquals("00000000-0000-0000-0000-000000000002", rows.getString(2));
+            assertTrue(rows.next());
+            assertEquals("1", rows.getString(1));
+            assertEquals("00000000-0000-0000-0000-000000000001", rows.getString(2));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void indexedCanonicalOrphanStockRemainsReservedAndUnchanged() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES ('3000','2000','2147483647')");
+        List<String> before = legacyStockRows();
+        openRuntime();
+        assertEquals(before, legacyStockRows());
+        assertTrue(source.getNextContainerId() > 3000);
+        assertTrue(source.getItemId(new ItemStack(Material.STONE)) > 2000);
+        assertTrue(legacyStockIndexExists());
+    }
+
     private void prepareLegacyStockFold(String values) throws Exception {
         assertTrue(queue.shutdown(5_000));
         source.close();
