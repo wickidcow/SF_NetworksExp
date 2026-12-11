@@ -491,6 +491,79 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void legacyStockFoldRejectsMalformedAmountsWithoutRewritingRows() throws Exception {
+        prepareLegacyStockFold("('7','1','12junk'),('7','1','4')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+    }
+
+    @Test
+    void legacyStockFoldRejectsOverflowWithoutRewritingRows() throws Exception {
+        prepareLegacyStockFold("('7','1','2147483647'),('7','1','1')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Legacy Networks stock total exceeds runtime range"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+    }
+
+    @Test
+    void legacyStockFoldRejectsAliasedIdsWithoutRewritingRows() throws Exception {
+        prepareLegacyStockFold("('7','01','4'),('7','1','7')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+    }
+
+    @Test
+    void legacyStockFoldConservesValidAmountsAndLeavesMainSentinelUntouched() throws Exception {
+        prepareLegacyStockFold("('7','1','2147483640'),('7','1','7'),('8','2','0')");
+        sql("CREATE TABLE Networks_ItemStored_Merged (Sentinel TEXT)");
+        sql("INSERT INTO Networks_ItemStored_Merged VALUES ('keep')");
+        openRuntime();
+        assertEquals(List.of("7:1:2147483647", "8:2:0"), legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var row = statement.executeQuery("SELECT Sentinel FROM main.Networks_ItemStored_Merged")) {
+            assertTrue(row.next());
+            assertEquals("keep", row.getString(1));
+            assertFalse(row.next());
+        }
+    }
+
+    private void prepareLegacyStockFold(String values) throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("DROP INDEX idx_networks_item_stored_unique");
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES " + values);
+    }
+
+    private List<String> legacyStockRows() throws Exception {
+        List<String> rows = new ArrayList<>();
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var data = statement.executeQuery("SELECT ContainerID, ItemID, Amount FROM ItemStored "
+                 + "ORDER BY ContainerID, ItemID, Amount")) {
+            while (data.next()) {
+                rows.add(data.getString(1) + ":" + data.getString(2) + ":" + data.getString(3));
+            }
+        }
+        return rows;
+    }
+
+    private boolean legacyStockIndexExists() throws Exception {
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var data = statement.executeQuery("SELECT 1 FROM sqlite_master "
+                 + "WHERE name = 'idx_networks_item_stored_unique'")) {
+            return data.next();
+        }
+    }
+
+    @Test
     void secondRuntimeCannotAcquireDrawerOwnerOrCreateBackup() throws Exception {
         assertTrue(source.isOpen());
         Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);

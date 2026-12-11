@@ -565,15 +565,31 @@ public final class DataSource implements AutoCloseable {
             if (!hasIndex(DataTables.ITEM_STORED_UNIQUE_INDEX)) {
                 // Older Networks builds could write duplicate rows for one container/item pair.
                 // Merge them transactionally before adding the uniqueness guarantee.
-                statement.execute("DROP TABLE IF EXISTS Networks_ItemStored_Merged;");
+                // SQLite CAST accepts numeric prefixes and SUM can exceed the runtime int range.
+                // Refuse ambiguous legacy records before any stock is deleted or rewritten.
+                try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM ItemStored WHERE "
+                    + invalidFoldField("ContainerID") + " OR " + invalidFoldField("ItemID")
+                    + " OR " + invalidFoldField("Amount") + " LIMIT 1;")) {
+                    if (invalid.next()) {
+                        throw new SQLException("Invalid legacy Networks stock identity or amount; original rows retained");
+                    }
+                }
+                statement.execute("DROP TABLE IF EXISTS temp.Networks_ItemStored_Merged;");
                 statement.execute("CREATE TEMP TABLE Networks_ItemStored_Merged AS "
                     + "SELECT ContainerID, ItemID, SUM(CAST(Amount AS INTEGER)) AS Amount "
                     + "FROM " + DataTables.ITEM_STORED + " GROUP BY ContainerID, ItemID;");
+                try (ResultSet invalid = statement.executeQuery(
+                    "SELECT 1 FROM temp.Networks_ItemStored_Merged WHERE typeof(Amount) <> 'integer'"
+                        + " OR Amount NOT BETWEEN 0 AND 2147483647 LIMIT 1;")) {
+                    if (invalid.next()) {
+                        throw new SQLException("Legacy Networks stock total exceeds runtime range; original rows retained");
+                    }
+                }
                 statement.execute("DELETE FROM " + DataTables.ITEM_STORED + ";");
                 statement.execute("INSERT INTO " + DataTables.ITEM_STORED
                     + " (ContainerID, ItemID, Amount) SELECT ContainerID, ItemID, Amount "
-                    + "FROM Networks_ItemStored_Merged;");
-                statement.execute("DROP TABLE Networks_ItemStored_Merged;");
+                    + "FROM temp.Networks_ItemStored_Merged;");
+                statement.execute("DROP TABLE temp.Networks_ItemStored_Merged;");
             }
 
             statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS " + DataTables.ITEM_STORED_UNIQUE_INDEX
@@ -587,6 +603,13 @@ public final class DataSource implements AutoCloseable {
         } finally {
             connection.setAutoCommit(previousAutoCommit);
         }
+    }
+
+    private static String invalidFoldField(String column) {
+        // Only called for the three fixed historical CHAR columns, never external identifiers.
+        return column + " IS NULL OR typeof(" + column + ") <> 'text' OR "
+            + column + " COLLATE BINARY <> CAST(CAST(" + column + " AS INTEGER) AS TEXT) OR CAST("
+            + column + " AS INTEGER) NOT BETWEEN 0 AND 2147483647";
     }
 
     private boolean hasIndex(@NotNull String indexName) throws SQLException {
