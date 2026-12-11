@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 
@@ -38,6 +39,23 @@ final class DrawerTextureReceiptRecovery {
         DrawerDatabasePath binding = DrawerDatabasePath.capture(db);
         BooleanSupplier owned = () ->
             authorized.getAsBoolean() && lease.owns(db.getParent()) && binding.isCurrent();
+        return resolveBound(factory, db, authorization, expected, owned, null);
+    }
+
+    /** The live same-grant path can resolve only the exact reviewed committed batch. */
+    static Path resolveCommitted(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerTextureCandidateReview.Reviewed reviewed) throws SQLException, IOException {
+        Objects.requireNonNull(factory);
+        Objects.requireNonNull(reviewed);
+        var snapshot = reviewed.snapshot();
+        if (reviewed.changes().isEmpty()) throw new SQLException("Missing reviewed committed drawer batch");
+        return resolveBound(factory, snapshot.database(), snapshot.authorization(),
+            DrawerTextureRowUpdate.ReceiptState.ALL_AFTER, snapshot::owned, reviewed.changes());
+    }
+
+    private static Path resolveBound(DrawerTextureTransaction.ConnectionFactory factory, Path db,
+            String authorization, DrawerTextureRowUpdate.ReceiptState expected, BooleanSupplier owned,
+            List<DrawerTextureRowUpdate.Change> committedBatch) throws SQLException, IOException {
         Path receipt = db.resolveSibling(DrawerTextureReceipt.FILE_NAME);
         requireOwner(owned);
         byte[] evidence = read(receipt);
@@ -45,7 +63,7 @@ final class DrawerTextureReceiptRecovery {
         // database. A mixed, foreign or corrupt receipt must remain active.
         try (Connection connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
             configure(connection);
-            verify(connection, db, receipt, authorization, expected, evidence, owned);
+            verify(connection, db, receipt, authorization, expected, evidence, owned, committedBatch);
         }
         requireOwner(owned);
         // An earlier commit may have reached WAL without a durable receipt
@@ -63,10 +81,13 @@ final class DrawerTextureReceiptRecovery {
                     throw new SQLException("Could not fully checkpoint drawer recovery database");
                 }
             }
-            verify(connection, db, receipt, authorization, expected, evidence, owned);
+            verify(connection, db, receipt, authorization, expected, evidence, owned, committedBatch);
         }
         requireOwner(owned);
-        return DrawerTextureReceiptArchive.retire(receipt, evidence, owned);
+        // Preserve the previously qualified explicit recovery path and archive naming.
+        // New live committed retirement adds a separate durable marker and independent copy.
+        return committedBatch == null ? DrawerTextureReceiptArchive.retire(receipt, evidence, owned)
+            : DrawerTextureCommittedArchive.retire(receipt, evidence, owned);
     }
 
     private static void configure(Connection connection) throws SQLException {
@@ -103,15 +124,23 @@ final class DrawerTextureReceiptRecovery {
     }
 
     private static void verify(Connection connection, Path database, Path receipt, String authorization,
-                               DrawerTextureRowUpdate.ReceiptState expected, byte[] evidence, BooleanSupplier owned)
-        throws SQLException, IOException {
+                               DrawerTextureRowUpdate.ReceiptState expected, byte[] evidence, BooleanSupplier owned,
+                               List<DrawerTextureRowUpdate.Change> committedBatch) throws SQLException, IOException {
         requireOwner(owned);
         requireEvidence(receipt, evidence);
         connection.setAutoCommit(false);
         try {
-            if (DrawerTextureReceipt.inspect(connection, database, receipt,
-                DrawerRecoveryJournal.pathFor(database.getParent()), DrawerTemplateJournal.pathFor(database.getParent()),
-                authorization) != expected) throw new SQLException("Drawer recovery classification changed");
+            Path amounts = DrawerRecoveryJournal.pathFor(database.getParent());
+            Path templates = DrawerTemplateJournal.pathFor(database.getParent());
+            if (committedBatch != null) {
+                if (!MessageDigest.isEqual(evidence, DrawerTextureReceipt.verifiedCommittedPayload(connection,
+                    database, receipt, amounts, templates, authorization, committedBatch))) {
+                    throw new IOException("Verified committed drawer receipt bytes changed");
+                }
+            } else if (DrawerTextureReceipt.inspect(connection, database, receipt, amounts, templates,
+                authorization) != expected) {
+                throw new SQLException("Drawer recovery classification changed");
+            }
             requireEvidence(receipt, evidence);
             requireOwner(owned);
         } catch (SQLException | IOException | RuntimeException | Error failure) {

@@ -78,6 +78,25 @@ final class DrawerTextureReceipt {
     static DrawerTextureRowUpdate.ReceiptState inspect(
         Connection connection, Path database, Path journal, Path amountJournal,
         Path templateJournal, String authorization) throws SQLException, IOException {
+        return classify(connection, inspectableReceipt(connection, database, journal, amountJournal, templateJournal,
+            authorization));
+    }
+
+    /** Exact current batch proof for archival only; no mutation, replay or cross-grant recovery. */
+    static byte[] verifiedCommittedPayload(Connection connection, Path database, Path journal,
+            Path amountJournal, Path templateJournal, String authorization,
+            List<DrawerTextureRowUpdate.Change> authorized) throws SQLException, IOException {
+        Receipt receipt = inspectableReceipt(connection, database, journal, amountJournal, templateJournal, authorization);
+        if (!receipt.changes().equals(checkedChanges(authorized))
+            || classify(connection, receipt) != DrawerTextureRowUpdate.ReceiptState.ALL_AFTER) {
+            throw new SQLException("Drawer receipt does not prove the exact committed batch");
+        }
+        // read() verified canonical encoding and the exact receipt checksum.
+        return encode(receipt);
+    }
+
+    private static Receipt inspectableReceipt(Connection connection, Path database, Path journal,
+            Path amountJournal, Path templateJournal, String authorization) throws SQLException, IOException {
         Path target = receiptPath(journal);
         if (!Files.notExists(temporary(target), LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Unresolved temporary drawer texture receipt");
@@ -89,6 +108,11 @@ final class DrawerTextureReceipt {
             || !receipt.authorization().equals(authorization)) {
             throw new IOException("Drawer texture receipt database or authorization differs");
         }
+        return receipt;
+    }
+
+    private static DrawerTextureRowUpdate.ReceiptState classify(Connection connection, Receipt receipt)
+        throws SQLException {
         var state = DrawerTextureRowUpdate.inspectInTransaction(connection, receipt.changes());
         if (state == DrawerTextureRowUpdate.ReceiptState.CONFLICT
             || !receipt.snapshot().equals(snapshot(connection, receipt.changes()))) {

@@ -84,6 +84,59 @@ class DrawerTextureTransactionSqliteTest {
         assertTrue(Files.isRegularFile(directory.resolve(DrawerTextureReceipt.FILE_NAME)));
     }
 
+    private byte[] verifiedPayload(Path db, String grant, List<DrawerTextureRowUpdate.Change> expected)
+        throws Exception {
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            try (var sql = connection.createStatement()) {
+                sql.execute("PRAGMA synchronous=FULL");
+            }
+            connection.setAutoCommit(false);
+            try {
+                return DrawerTextureReceipt.verifiedCommittedPayload(connection, db,
+                    directory.resolve(DrawerTextureReceipt.FILE_NAME), DrawerRecoveryJournal.pathFor(directory),
+                    DrawerTemplateJournal.pathFor(directory), grant, expected);
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
+    @Test void committedArchiveProofRejectsWrongGrantBatchOrLedger() throws Exception {
+        Path db = seed();
+        DrawerTextureTransaction.execute(() -> DriverManager.getConnection("jdbc:sqlite:" + db), () -> true, work(db));
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        byte[] original = Files.readAllBytes(receipt);
+        assertArrayEquals(original, verifiedPayload(db, AUTHORIZATION, CHANGES));
+        assertThrows(IOException.class, () -> verifiedPayload(db, "b".repeat(64), CHANGES));
+        var other = List.of(new DrawerTextureRowUpdate.Change("10", CHANGES.getFirst().before(), "b3RoZXI="));
+        assertThrows(SQLException.class, () -> verifiedPayload(db, AUTHORIZATION, other));
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + db);
+             var sql = connection.createStatement()) {
+            sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+        }
+        assertThrows(SQLException.class, () -> verifiedPayload(db, AUTHORIZATION, CHANGES));
+        assertArrayEquals(original, Files.readAllBytes(receipt));
+        assertEquals("18", query(db, "SELECT Amount FROM ItemStored WHERE ContainerID='2' AND ItemID='10'"));
+    }
+
+    @Test void allBeforeReceiptCannotBeRetiredAsCommitted() throws Exception {
+        Path db = seed();
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            try (var sql = connection.createStatement()) {
+                sql.execute("PRAGMA synchronous=FULL");
+            }
+            connection.setAutoCommit(false);
+            DrawerTextureReceipt.prepare(connection, db, receipt, DrawerRecoveryJournal.pathFor(directory),
+                DrawerTemplateJournal.pathFor(directory), AUTHORIZATION, CHANGES);
+            connection.rollback();
+        }
+        byte[] original = Files.readAllBytes(receipt);
+        assertThrows(SQLException.class, () -> verifiedPayload(db, AUTHORIZATION, CHANGES));
+        assertArrayEquals(original, Files.readAllBytes(receipt));
+        assertEquals(CHANGES.getFirst().before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+    }
+
     @Test void migrationRejectsForeignFactoryConnectionBeforeAnySemanticWork() throws Exception {
         Path db = seed();
         Path foreign = Files.createDirectory(directory.resolve("foreign")).resolve("CargoStorageUnits.db");

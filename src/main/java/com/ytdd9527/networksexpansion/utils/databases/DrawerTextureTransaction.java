@@ -108,6 +108,14 @@ final class DrawerTextureTransaction {
             });
     }
 
+    /** Verify the exact current batch, checkpoint WAL and retain its receipt before retirement.
+     * Never completes a grant or admits gameplay. The caller still owns the startup lifecycle.
+     */
+    static Path archiveReviewed(ConnectionFactory factory, DrawerTextureCandidateReview.Reviewed reviewed)
+        throws SQLException, IOException {
+        return DrawerTextureReceiptRecovery.resolveCommitted(factory, reviewed);
+    }
+
     /**
      * No setAutoCommit(true): JDBC may commit an active transaction when that
      * mode changes. In particular, a failed rollback must never fall through
