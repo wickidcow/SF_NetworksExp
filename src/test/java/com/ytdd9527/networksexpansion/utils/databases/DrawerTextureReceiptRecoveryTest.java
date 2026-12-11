@@ -330,6 +330,54 @@ class DrawerTextureReceiptRecoveryTest {
         }
     }
 
+    @Test void committedPreArchiveRecoveryCreatesExactArchiveWithoutChangingStock() throws Exception {
+        for (boolean previouslyLinked : List.of(false, true)) {
+            Path db = seed("pre-archive-" + previouslyLinked, true);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            Path archive = interruptedArchive(db, evidence);
+            Files.write(marker(db), evidence);
+            if (previouslyLinked) Files.createLink(archive, marker(db));
+            List<String> amounts = stock(db), items = templates(db);
+            AtomicInteger opens = new AtomicInteger();
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertEquals(archive, DrawerTextureReceiptRecovery.resolveInterruptedBeforeArchive(() -> {
+                    opens.incrementAndGet(); return open(db);
+                }, lease, () -> true, db, AUTHORIZATION));
+                assertEquals(2, opens.get());
+                assertArrayEquals(evidence, Files.readAllBytes(archive));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+                assertFalse(Files.exists(receipt(db)));
+                assertFalse(Files.exists(marker(db)));
+                DrawerTextureStartupGuard.requireClear(db.getParent());
+            }
+        }
+    }
+
+    @Test void preArchiveRecoveryRefusesUncommittedOrChangedLedgerWithoutPublishing() throws Exception {
+        for (boolean committed : List.of(false, true)) {
+            Path db = seed("pre-archive-refusal-" + committed, committed);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            Path archive = interruptedArchive(db, evidence);
+            if (committed) {
+                Files.write(marker(db), evidence);
+                try (var conn = open(db); var sql = conn.createStatement()) {
+                    sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+                }
+            } else Files.createLink(marker(db), receipt(db));
+            List<String> amounts = stock(db), items = templates(db);
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedBeforeArchive(
+                    () -> open(db), lease, () -> true, db, AUTHORIZATION));
+                assertTrue(Files.notExists(archive));
+                assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+                assertArrayEquals(evidence, Files.readAllBytes(marker(db)));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+            }
+        }
+    }
+
     @Test void absentAuthorizationOrWrongLeaseRefusesBeforeConnectionOpen() throws Exception {
         Path db = seed("authorization", false);
         Path other = Files.createDirectory(directory.resolve("other"));

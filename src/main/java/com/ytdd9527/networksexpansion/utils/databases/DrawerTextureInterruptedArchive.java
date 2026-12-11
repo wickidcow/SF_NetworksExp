@@ -17,7 +17,7 @@ import java.util.function.BooleanSupplier;
 /** Finish an independently verified interrupted tail of a committed receipt retirement.
  * Caller must have independently classified ALL_AFTER, checkpointed WAL and
  * reclassified the same payload under continuous exclusive ownership.
- * Never creates an archive or infers authority from an archive's existence.
+ * Never infers authority from an archive's existence.
  */
 final class DrawerTextureInterruptedArchive {
     private DrawerTextureInterruptedArchive() { }
@@ -92,6 +92,55 @@ final class DrawerTextureInterruptedArchive {
         }
         requireLinks(archive, 1);
         return archive;
+    }
+
+    /** Explicit recovery of the committed archive-creation interruption. */
+    static Path resumeBeforeArchive(Path target, byte[] verifiedPayload, BooleanSupplier owned) throws IOException {
+        Objects.requireNonNull(owned);
+        byte[] expected = verifiedPayload.clone();
+        Path active = target.toAbsolutePath().normalize();
+        Path directory = active.getParent();
+        if (directory == null || !directory.equals(directory.toRealPath())
+            || !DrawerTextureStartupGuard.FILE_NAME.equals(active.getFileName().toString())
+            || expected.length == 0 || expected.length > 32 * 1024 * 1024) {
+            throw new IOException("Invalid interrupted drawer archive creation request");
+        }
+        Path marker = active.resolveSibling(active.getFileName() + ".tmp");
+        Path archive = active.resolveSibling(active.getFileName() + ".archive-" + digest(expected));
+        requireOwner(owned);
+        // A previous attempt may already have published the archive. The
+        // existing tail verifies it without replacing or replaying anything.
+        if (!Files.notExists(archive, LinkOption.NOFOLLOW_LINKS)) {
+            return retire(active, expected, owned, true);
+        }
+        Object activeKey = requireExact(active, expected);
+        Object markerKey = requireExact(marker, expected);
+        if (Objects.equals(activeKey, markerKey)) {
+            throw new IOException("Interrupted drawer archive marker is not independent");
+        }
+        requireLinks(active, 1);
+        requireLinks(marker, 1);
+        DrawerTextureReceiptFiles.forceDirectory(directory);
+        try (var channel = FileChannel.open(marker, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+            channel.force(true);
+        }
+        requireOwner(owned);
+        if (!Objects.equals(activeKey, requireExact(active, expected))
+            || !Objects.equals(markerKey, requireExact(marker, expected))) {
+            throw new IOException("Interrupted drawer archive creation evidence changed");
+        }
+        requireLinks(active, 1);
+        requireLinks(marker, 1);
+        requireAbsent(archive);
+        requireOwner(owned);
+        // Both startup blockers remain until the existing tail has independently
+        // verified and forced the new archive. Never replace a foreign path.
+        Files.createLink(archive, marker);
+        if (!Objects.equals(markerKey, requireExact(archive, expected))) {
+            throw new IOException("Interrupted drawer archive creation identity changed");
+        }
+        requireOwner(owned);
+        return retire(active, expected, owned, true);
     }
 
     private static void requireAbsent(Path path) throws IOException {

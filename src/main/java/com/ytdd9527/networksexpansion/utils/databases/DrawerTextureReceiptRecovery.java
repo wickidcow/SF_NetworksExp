@@ -18,7 +18,7 @@ import java.util.function.BooleanSupplier;
  */
 final class DrawerTextureReceiptRecovery {
     private static final int MAX_BYTES = 32 * 1024 * 1024;
-    private enum Interruption { NONE, MARKER_ONLY, ACTIVE_AND_MARKER }
+    private enum Interruption { NONE, MARKER_ONLY, ACTIVE_AND_MARKER, BEFORE_ARCHIVE }
 
     private DrawerTextureReceiptRecovery() { }
 
@@ -70,6 +70,13 @@ final class DrawerTextureReceiptRecovery {
             DrawerDatabaseLease lease, BooleanSupplier authorized, Path database, String authorization)
         throws SQLException, IOException {
         return resolveInterrupted(factory, lease, authorized, database, authorization, Interruption.ACTIVE_AND_MARKER);
+    }
+
+    /** Explicit ALL_AFTER recovery when the independent archive marker exists but publication was interrupted. */
+    static Path resolveInterruptedBeforeArchive(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, BooleanSupplier authorized, Path database, String authorization)
+            throws SQLException, IOException {
+        return resolveInterrupted(factory, lease, authorized, database, authorization, Interruption.BEFORE_ARCHIVE);
     }
 
     private static Path resolveInterrupted(DrawerTextureTransaction.ConnectionFactory factory,
@@ -126,6 +133,9 @@ final class DrawerTextureReceiptRecovery {
         requireOwner(owned);
         // Preserve the previously qualified explicit recovery path and archive naming.
         // New live committed retirement adds a separate durable marker and independent copy.
+        if (interrupted == Interruption.BEFORE_ARCHIVE) {
+            return DrawerTextureInterruptedArchive.resumeBeforeArchive(active, evidence, owned);
+        }
         if (interrupted != Interruption.NONE) return DrawerTextureInterruptedArchive.retire(
             active, evidence, owned, interrupted == Interruption.ACTIVE_AND_MARKER);
         return committedBatch == null ? DrawerTextureReceiptArchive.retire(receipt, evidence, owned)
@@ -177,7 +187,7 @@ final class DrawerTextureReceiptRecovery {
             if (interrupted != Interruption.NONE) {
                 if (!MessageDigest.isEqual(evidence, DrawerTextureReceipt.verifiedInterruptedCommittedPayload(
                     connection, database, database.resolveSibling(DrawerTextureReceipt.FILE_NAME),
-                    amounts, templates, authorization, interrupted == Interruption.ACTIVE_AND_MARKER))) {
+                    amounts, templates, authorization, interrupted != Interruption.MARKER_ONLY))) {
                     throw new IOException("Interrupted drawer receipt bytes changed");
                 }
             } else if (committedBatch != null) {
