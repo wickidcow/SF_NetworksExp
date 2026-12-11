@@ -276,6 +276,60 @@ class DrawerTextureReceiptRecoveryTest {
         }
     }
 
+    @Test void activeAndMarkerRecoveryPreservesExactCommittedLedgerAndExistingArchive() throws Exception {
+        for (boolean linked : List.of(false, true)) {
+            Path db = seed("dual-committed-" + linked, true);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            Path archive = interruptedArchive(db, evidence);
+            Files.write(marker(db), evidence);
+            if (linked) Files.createLink(archive, marker(db));
+            else Files.write(archive, evidence);
+            List<String> amounts = stock(db), items = templates(db);
+            AtomicInteger opens = new AtomicInteger();
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertEquals(archive, DrawerTextureReceiptRecovery.resolveInterruptedCommittedWithActive(() -> {
+                    opens.incrementAndGet(); return open(db);
+                }, lease, () -> true, db, AUTHORIZATION));
+                assertEquals(2, opens.get());
+                assertFalse(Files.exists(receipt(db)));
+                assertFalse(Files.exists(marker(db)));
+                assertArrayEquals(evidence, Files.readAllBytes(archive));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+                DrawerTextureStartupGuard.requireClear(db.getParent());
+            }
+        }
+    }
+
+    @Test void activeAndMarkerRecoveryRejectsPublicationTailAndMissingOrConflictingArchive() throws Exception {
+        for (boolean committed : List.of(false, true)) {
+            Path db = seed("dual-refusal-" + committed, committed);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            Path archive = interruptedArchive(db, evidence);
+            if (committed) Files.write(marker(db), evidence);
+            else Files.createLink(marker(db), receipt(db));
+            List<String> amounts = stock(db), items = templates(db);
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                if (committed) {
+                    assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedCommittedWithActive(
+                        () -> open(db), lease, () -> true, db, AUTHORIZATION));
+                    Files.write(archive, new byte[] {0});
+                    assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedCommittedWithActive(
+                        () -> open(db), lease, () -> true, db, AUTHORIZATION));
+                    assertArrayEquals(new byte[] {0}, Files.readAllBytes(archive));
+                } else {
+                    Files.write(archive, evidence);
+                    assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedCommittedWithActive(
+                        () -> open(db), lease, () -> true, db, AUTHORIZATION));
+                }
+                assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+                assertArrayEquals(evidence, Files.readAllBytes(marker(db)));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+            }
+        }
+    }
+
     @Test void absentAuthorizationOrWrongLeaseRefusesBeforeConnectionOpen() throws Exception {
         Path db = seed("authorization", false);
         Path other = Files.createDirectory(directory.resolve("other"));

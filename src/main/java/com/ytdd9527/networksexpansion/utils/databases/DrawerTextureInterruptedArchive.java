@@ -14,7 +14,7 @@ import java.util.HexFormat;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 
-/** Finish only the marker-only tail of a committed receipt retirement.
+/** Finish an independently verified interrupted tail of a committed receipt retirement.
  * Caller must have independently classified ALL_AFTER, checkpointed WAL and
  * reclassified the same payload under continuous exclusive ownership.
  * Never creates an archive or infers authority from an archive's existence.
@@ -23,6 +23,11 @@ final class DrawerTextureInterruptedArchive {
     private DrawerTextureInterruptedArchive() { }
 
     static Path retire(Path target, byte[] verifiedPayload, BooleanSupplier owned) throws IOException {
+        return retire(target, verifiedPayload, owned, false);
+    }
+
+    static Path retire(Path target, byte[] verifiedPayload, BooleanSupplier owned, boolean activePresent)
+            throws IOException {
         Objects.requireNonNull(owned);
         byte[] expected = verifiedPayload.clone();
         Path active = target.toAbsolutePath().normalize();
@@ -35,9 +40,14 @@ final class DrawerTextureInterruptedArchive {
         Path marker = active.resolveSibling(active.getFileName() + ".tmp");
         Path archive = active.resolveSibling(active.getFileName() + ".archive-" + digest(expected));
         requireOwner(owned);
-        requireAbsent(active);
+        if (!activePresent) requireAbsent(active);
+        Object activeKey = activePresent ? requireExact(active, expected) : null;
         Object markerKey = requireExact(marker, expected);
         Object archiveKey = requireExact(archive, expected);
+        if (activePresent && (Objects.equals(activeKey, markerKey) || Objects.equals(activeKey, archiveKey))) {
+            throw new IOException("Active drawer receipt is not independent of archival evidence");
+        }
+        if (activePresent) requireLinks(active, 1);
         int links = Objects.equals(markerKey, archiveKey) ? 2 : 1;
         requireLinks(marker, links);
         requireLinks(archive, links);
@@ -46,7 +56,12 @@ final class DrawerTextureInterruptedArchive {
         }
         DrawerTextureReceiptFiles.forceDirectory(directory);
         requireOwner(owned);
-        requireAbsent(active);
+        if (activePresent) {
+            if (!Objects.equals(activeKey, requireExact(active, expected))) {
+                throw new IOException("Interrupted active drawer receipt identity changed");
+            }
+            requireLinks(active, 1);
+        } else requireAbsent(active);
         if (!Objects.equals(markerKey, requireExact(marker, expected))
             || !Objects.equals(archiveKey, requireExact(archive, expected))) {
             throw new IOException("Interrupted drawer archival evidence changed");
@@ -54,6 +69,19 @@ final class DrawerTextureInterruptedArchive {
         requireLinks(marker, links);
         requireLinks(archive, links);
         requireOwner(owned);
+        if (activePresent) {
+            Files.delete(active);
+            DrawerTextureReceiptFiles.forceDirectory(directory);
+            requireOwner(owned);
+            requireAbsent(active);
+            if (!Objects.equals(markerKey, requireExact(marker, expected))
+                || !Objects.equals(archiveKey, requireExact(archive, expected))) {
+                throw new IOException("Interrupted drawer archival evidence changed after active retirement");
+            }
+            requireLinks(marker, links);
+            requireLinks(archive, links);
+            requireOwner(owned);
+        }
         Files.delete(marker);
         DrawerTextureReceiptFiles.forceDirectory(directory);
         requireOwner(owned);

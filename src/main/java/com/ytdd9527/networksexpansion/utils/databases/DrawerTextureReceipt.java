@@ -95,16 +95,20 @@ final class DrawerTextureReceipt {
         return encode(receipt);
     }
 
-    /** Marker-only recovery requires a fresh database proof, not merely matching archive bytes. */
+    /** Interrupted recovery requires a fresh database proof, not merely matching archive bytes. */
     static byte[] verifiedInterruptedCommittedPayload(Connection connection, Path database, Path journal,
-            Path amountJournal, Path templateJournal, String authorization) throws SQLException, IOException {
+            Path amountJournal, Path templateJournal, String authorization, boolean activePresent)
+            throws SQLException, IOException {
         Path target = receiptPath(journal);
-        if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+        if (!activePresent && !Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Active drawer texture receipt still present");
         }
         DrawerTextureAdmission.requireSupported(connection, amountJournal, templateJournal);
         requireAuthorization(authorization);
         Receipt receipt = read(temporary(target));
+        if (activePresent && !MessageDigest.isEqual(encode(receipt), encode(read(target)))) {
+            throw new IOException("Active and temporary drawer receipts differ");
+        }
         if (!receipt.database().equals(databaseIdentity(connection, database))
             || !receipt.authorization().equals(authorization)) {
             throw new IOException("Interrupted drawer receipt database or authorization differs");

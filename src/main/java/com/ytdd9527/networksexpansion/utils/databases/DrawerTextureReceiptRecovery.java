@@ -18,6 +18,7 @@ import java.util.function.BooleanSupplier;
  */
 final class DrawerTextureReceiptRecovery {
     private static final int MAX_BYTES = 32 * 1024 * 1024;
+    private enum Interruption { NONE, MARKER_ONLY, ACTIVE_AND_MARKER }
 
     private DrawerTextureReceiptRecovery() { }
 
@@ -39,7 +40,7 @@ final class DrawerTextureReceiptRecovery {
         DrawerDatabasePath binding = DrawerDatabasePath.capture(db);
         BooleanSupplier owned = () ->
             authorized.getAsBoolean() && lease.owns(db.getParent()) && binding.isCurrent();
-        return resolveBound(factory, db, authorization, expected, owned, null, false);
+        return resolveBound(factory, db, authorization, expected, owned, null, Interruption.NONE);
     }
 
     /** The live same-grant path can resolve only the exact reviewed committed batch. */
@@ -50,7 +51,7 @@ final class DrawerTextureReceiptRecovery {
         var snapshot = reviewed.snapshot();
         if (reviewed.changes().isEmpty()) throw new SQLException("Missing reviewed committed drawer batch");
         return resolveBound(factory, snapshot.database(), snapshot.authorization(),
-            DrawerTextureRowUpdate.ReceiptState.ALL_AFTER, snapshot::owned, reviewed.changes(), false);
+            DrawerTextureRowUpdate.ReceiptState.ALL_AFTER, snapshot::owned, reviewed.changes(), Interruption.NONE);
     }
 
     /**
@@ -61,6 +62,19 @@ final class DrawerTextureReceiptRecovery {
     static Path resolveInterruptedCommitted(DrawerTextureTransaction.ConnectionFactory factory,
             DrawerDatabaseLease lease, BooleanSupplier authorized, Path database, String authorization)
         throws SQLException, IOException {
+        return resolveInterrupted(factory, lease, authorized, database, authorization, Interruption.MARKER_ONLY);
+    }
+
+    /** Explicit active-plus-marker committed archival recovery; existing verified archive required. */
+    static Path resolveInterruptedCommittedWithActive(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, BooleanSupplier authorized, Path database, String authorization)
+        throws SQLException, IOException {
+        return resolveInterrupted(factory, lease, authorized, database, authorization, Interruption.ACTIVE_AND_MARKER);
+    }
+
+    private static Path resolveInterrupted(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, BooleanSupplier authorized, Path database, String authorization,
+            Interruption interrupted) throws SQLException, IOException {
         Objects.requireNonNull(factory);
         Objects.requireNonNull(lease);
         Objects.requireNonNull(authorized);
@@ -72,15 +86,15 @@ final class DrawerTextureReceiptRecovery {
         BooleanSupplier owned = () ->
             authorized.getAsBoolean() && lease.owns(db.getParent()) && binding.isCurrent();
         return resolveBound(factory, db, authorization, DrawerTextureRowUpdate.ReceiptState.ALL_AFTER,
-            owned, null, true);
+            owned, null, interrupted);
     }
 
     private static Path resolveBound(DrawerTextureTransaction.ConnectionFactory factory, Path db,
             String authorization, DrawerTextureRowUpdate.ReceiptState expected, BooleanSupplier owned,
-            List<DrawerTextureRowUpdate.Change> committedBatch, boolean interrupted) throws SQLException, IOException {
+            List<DrawerTextureRowUpdate.Change> committedBatch, Interruption interrupted) throws SQLException, IOException {
         Path active = db.resolveSibling(DrawerTextureReceipt.FILE_NAME);
-        Path receipt = interrupted ? active.resolveSibling(active.getFileName() + ".tmp") : active;
-        if (interrupted && !Files.notExists(active, LinkOption.NOFOLLOW_LINKS)) {
+        Path receipt = interrupted != Interruption.NONE ? active.resolveSibling(active.getFileName() + ".tmp") : active;
+        if (interrupted == Interruption.MARKER_ONLY && !Files.notExists(active, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Active drawer receipt still present");
         }
         requireOwner(owned);
@@ -112,7 +126,8 @@ final class DrawerTextureReceiptRecovery {
         requireOwner(owned);
         // Preserve the previously qualified explicit recovery path and archive naming.
         // New live committed retirement adds a separate durable marker and independent copy.
-        if (interrupted) return DrawerTextureInterruptedArchive.retire(active, evidence, owned);
+        if (interrupted != Interruption.NONE) return DrawerTextureInterruptedArchive.retire(
+            active, evidence, owned, interrupted == Interruption.ACTIVE_AND_MARKER);
         return committedBatch == null ? DrawerTextureReceiptArchive.retire(receipt, evidence, owned)
             : DrawerTextureCommittedArchive.retire(receipt, evidence, owned);
     }
@@ -152,17 +167,17 @@ final class DrawerTextureReceiptRecovery {
 
     private static void verify(Connection connection, Path database, Path receipt, String authorization,
                                DrawerTextureRowUpdate.ReceiptState expected, byte[] evidence, BooleanSupplier owned,
-                               List<DrawerTextureRowUpdate.Change> committedBatch, boolean interrupted) throws SQLException, IOException {
+                               List<DrawerTextureRowUpdate.Change> committedBatch, Interruption interrupted) throws SQLException, IOException {
         requireOwner(owned);
         requireEvidence(receipt, evidence);
         connection.setAutoCommit(false);
         try {
             Path amounts = DrawerRecoveryJournal.pathFor(database.getParent());
             Path templates = DrawerTemplateJournal.pathFor(database.getParent());
-            if (interrupted) {
+            if (interrupted != Interruption.NONE) {
                 if (!MessageDigest.isEqual(evidence, DrawerTextureReceipt.verifiedInterruptedCommittedPayload(
                     connection, database, database.resolveSibling(DrawerTextureReceipt.FILE_NAME),
-                    amounts, templates, authorization))) {
+                    amounts, templates, authorization, interrupted == Interruption.ACTIVE_AND_MARKER))) {
                     throw new IOException("Interrupted drawer receipt bytes changed");
                 }
             } else if (committedBatch != null) {
