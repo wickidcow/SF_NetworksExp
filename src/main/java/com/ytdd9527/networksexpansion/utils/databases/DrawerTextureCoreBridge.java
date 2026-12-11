@@ -22,6 +22,20 @@ final class DrawerTextureCoreBridge {
     private final Method pending;
     private final Method register;
     private final Method prepare;
+    private final Method classify;
+    private final Method disposition;
+    private final Method replacement;
+
+    enum Disposition { REPLACEMENT, ALREADY_CANONICAL, NOT_TARGET, PRESERVED_NUMERIC_CONFLICT, DEFERRED, FAILED, UNAUTHORIZED, UNCLASSIFIED }
+
+    record Preparation(Disposition disposition, ItemStack replacement) {
+        Preparation {
+            Objects.requireNonNull(disposition);
+            if ((disposition == Disposition.REPLACEMENT) != (replacement != null)) {
+                throw new IllegalStateException("Inconsistent drawer classification payload");
+            }
+        }
+    }
     private final Method authorization;
     private final Method complete;
     private final Method close;
@@ -37,6 +51,28 @@ final class DrawerTextureCoreBridge {
         pending = exact(api, "isNetworksMaintenancePending", boolean.class, Plugin.class);
         register = exact(api, "registerNetworksDrawerMaintenance", boolean.class, Plugin.class, Consumer.class);
         prepare = exact(api, "prepareNetworksDrawerTemplate", ItemStack.class, grantType, ItemStack.class);
+        Method classification = null;
+        boolean advertisedClassification = Arrays.stream(api.getMethods())
+            .anyMatch(method -> method.getName().equals("classifyNetworksDrawerTemplate"));
+        if (advertisedClassification) {
+            Class<?> result = Class.forName(
+                "io.github.thebusybiscuit.slimefun4.core.services.stability.NetworksDrawerPreparation",
+                false, grantType.getClassLoader());
+            Class<?> kind = Class.forName(result.getName() + "$Disposition", false, grantType.getClassLoader());
+            classification = exact(api, "classifyNetworksDrawerTemplate", result, grantType, ItemStack.class);
+            if (!kind.isEnum() || !Arrays.stream(kind.getEnumConstants()).map(value -> ((Enum<?>) value).name())
+                .collect(java.util.stream.Collectors.toSet()).equals(java.util.Set.of(
+                    "REPLACEMENT", "ALREADY_CANONICAL", "NOT_TARGET", "PRESERVED_NUMERIC_CONFLICT",
+                    "DEFERRED", "FAILED", "UNAUTHORIZED"))) {
+                throw new NoSuchMethodException("Incompatible numeric drawer classification enum");
+            }
+            disposition = exact(result, "disposition", kind);
+            replacement = exact(result, "replacement", ItemStack.class);
+        } else {
+            disposition = null;
+            replacement = null;
+        }
+        classify = classification;
         authorization = exact(grantType, "authorization", String.class);
         complete = exact(grantType, "complete", boolean.class);
         close = exact(grantType, "close", void.class);
@@ -64,7 +100,8 @@ final class DrawerTextureCoreBridge {
         boolean advertised = Arrays.stream(service.getClass().getMethods()).anyMatch(method ->
             method.getName().equals("isNetworksMaintenancePending")
                 || method.getName().equals("registerNetworksDrawerMaintenance")
-                || method.getName().equals("prepareNetworksDrawerTemplate"));
+                || method.getName().equals("prepareNetworksDrawerTemplate")
+                || method.getName().equals("classifyNetworksDrawerTemplate"));
         Class<?> grantType;
         try {
             grantType = Class.forName(GRANT_CLASS, false, core.getClass().getClassLoader());
@@ -155,6 +192,29 @@ final class DrawerTextureCoreBridge {
                 throw new IllegalStateException("Numeric drawer preparation lost authority or detached identity");
             }
             return after;
+        }
+
+        Preparation classify(ItemStack before) {
+            requirePrimary();
+            if (!authorized()) throw new IllegalStateException("Numeric drawer grant expired");
+            if (classify == null) {
+                ItemStack candidate = prepare(before);
+                return new Preparation(candidate == null ? Disposition.UNCLASSIFIED : Disposition.REPLACEMENT, candidate);
+            }
+            byte[] original = before.serializeAsBytes();
+            ItemStack input = before.clone();
+            if (input == before || !Arrays.equals(original, input.serializeAsBytes())) {
+                throw new IllegalStateException("Drawer template clone differs");
+            }
+            Object result = Objects.requireNonNull(invoke(classify, service, raw, input));
+            Disposition kind = Disposition.valueOf(((Enum<?>) invoke(disposition, result)).name());
+            ItemStack after = (ItemStack) invoke(replacement, result);
+            if (!authorized() || kind == Disposition.UNAUTHORIZED
+                || !Arrays.equals(original, before.serializeAsBytes())
+                || !Arrays.equals(original, input.serializeAsBytes()) || after == input || after == before) {
+                throw new IllegalStateException("Numeric drawer classification lost authority or detached identity");
+            }
+            return new Preparation(kind, after);
         }
 
         // The caller must verify and archive all receipts before signaling completion.

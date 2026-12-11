@@ -184,8 +184,13 @@ final class DrawerTextureCandidateReview {
                     var change = selected.get(row.getKey());
                     ItemStack approved;
                     if (selection != null) {
-                        approved = grant.prepare(before);
-                        String encoded = approved == null ? null : DataSource.getBase64String(approved);
+                        var classification = grant.classify(before);
+                        approved = classification.replacement();
+                        if (approved == null) {
+                            selection.observe(classification.disposition());
+                            continue;
+                        }
+                        String encoded = DataSource.getBase64String(approved);
                         if (!selection.offer(payload, encoded)) continue;
                         change = new DrawerTextureRowUpdate.Change(Integer.toString(row.getKey()), payload, encoded);
                         selected.put(row.getKey(), change);

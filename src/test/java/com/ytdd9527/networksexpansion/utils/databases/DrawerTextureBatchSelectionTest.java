@@ -16,6 +16,29 @@ class DrawerTextureBatchSelectionTest {
         assertThrows(SQLException.class, () -> selection.offer("YQ==", "Yg=="));
     }
 
+    @Test void exactClassificationsDoNotConflateProtectedOrDeferredWithCanonical() throws Exception {
+        var selection = new DrawerTextureBatchSelection(7, 28);
+        selection.observe(DrawerTextureCoreBridge.Disposition.ALREADY_CANONICAL);
+        selection.observe(DrawerTextureCoreBridge.Disposition.NOT_TARGET);
+        selection.observe(DrawerTextureCoreBridge.Disposition.PRESERVED_NUMERIC_CONFLICT);
+        selection.observe(DrawerTextureCoreBridge.Disposition.DEFERRED);
+        selection.observe(DrawerTextureCoreBridge.Disposition.FAILED);
+        selection.observe(DrawerTextureCoreBridge.Disposition.UNCLASSIFIED);
+        assertThrows(SQLException.class, () -> selection.observe(DrawerTextureCoreBridge.Disposition.UNAUTHORIZED));
+        assertTrue(selection.offer("YQ==", "Yg=="));
+        assertEquals(new DrawerTextureBatchSelection.Coverage(7, 1, 1, 0, 1, 1, 1, 1, 1), selection.finish());
+        assertFalse(selection.finish().fullySelected());
+    }
+
+    @Test void canonicalAndNonTargetAreOnlySafeNonWritesForSelectionAccounting() throws Exception {
+        var selection = new DrawerTextureBatchSelection(2, 8);
+        assertThrows(SQLException.class, () -> selection.observe(DrawerTextureCoreBridge.Disposition.REPLACEMENT));
+        selection.observe(DrawerTextureCoreBridge.Disposition.ALREADY_CANONICAL);
+        selection.observe(DrawerTextureCoreBridge.Disposition.NOT_TARGET);
+        assertTrue(selection.finish().fullySelected());
+        assertThrows(SQLException.class, () -> selection.observe(DrawerTextureCoreBridge.Disposition.NOT_TARGET));
+    }
+
     @Test void batchLimitDoesNotHideRemainingCandidates() throws Exception {
         var selection = new DrawerTextureBatchSelection(130, 520);
         for (int i = 0; i < 130; i++) assertEquals(i < 128, selection.offer("YQ==", "Yg=="));

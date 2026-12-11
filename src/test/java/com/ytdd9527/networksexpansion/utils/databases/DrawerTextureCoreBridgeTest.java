@@ -26,6 +26,12 @@ class DrawerTextureCoreBridgeTest {
         public boolean registerNetworksDrawerMaintenance(Plugin owner, Consumer<Grant> callback) { return true; }
         public Object prepareNetworksDrawerTemplate(Grant grant, ItemStack before) { return null; }
     }
+    public static final class PartialClassification {
+        public boolean isNetworksMaintenancePending(Plugin owner) { return true; }
+        public boolean registerNetworksDrawerMaintenance(Plugin owner, Consumer<Grant> callback) { return true; }
+        public ItemStack prepareNetworksDrawerTemplate(Grant grant, ItemStack before) { return null; }
+        public Object classifyNetworksDrawerTemplate(Grant grant, ItemStack before) { return null; }
+    }
     public static final class Partial {
         public boolean isNetworksMaintenancePending(Plugin owner) { return true; }
     }
@@ -34,6 +40,7 @@ class DrawerTextureCoreBridgeTest {
         Plugin owner = mock(Plugin.class);
         assertDoesNotThrow(() -> new DrawerTextureCoreBridge(owner, new Complete(), Grant.class));
         assertThrows(NoSuchMethodException.class, () -> new DrawerTextureCoreBridge(owner, new Partial(), Grant.class));
+        assertThrows(ReflectiveOperationException.class, () -> new DrawerTextureCoreBridge(owner, new PartialClassification(), Grant.class));
         assertThrows(NoSuchMethodException.class, () -> new DrawerTextureCoreBridge(owner, new WrongReturn(), Grant.class));
         assertThrows(NoSuchMethodException.class, () -> new DrawerTextureCoreBridge(owner, new Complete(), Object.class));
     }
