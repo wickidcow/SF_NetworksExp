@@ -378,6 +378,66 @@ class DrawerTextureReceiptRecoveryTest {
         }
     }
 
+    @Test void interruptedPublicationArchivesUntouchedDatabaseWithoutReplayingChanges() throws Exception {
+        for (boolean linked : List.of(false, true)) {
+            Path db = seed("publication-" + linked, false);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            if (linked) Files.createLink(marker(db), receipt(db));
+            else Files.move(receipt(db), marker(db));
+            List<String> amounts = stock(db), items = templates(db);
+            AtomicInteger opens = new AtomicInteger();
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertThrows(SQLException.class, () -> DrawerTextureStartupGuard.requireClear(db.getParent()));
+                Path archive = DrawerTextureReceiptRecovery.resolveInterruptedPublication(() -> {
+                    opens.incrementAndGet(); return open(db);
+                }, lease, () -> true, db, AUTHORIZATION);
+                assertEquals(2, opens.get());
+                assertArrayEquals(evidence, Files.readAllBytes(archive));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+                assertEquals(CHANGES.stream().map(row -> row.before()).toList(), items);
+                assertFalse(Files.exists(receipt(db)));
+                assertFalse(Files.exists(marker(db)));
+                DrawerTextureStartupGuard.requireClear(db.getParent());
+            }
+        }
+    }
+
+    @Test void interruptedPublicationRejectsCommittedMixedForeignAndIndependentEvidence() throws Exception {
+        for (String state : List.of("committed", "mixed", "foreign", "independent", "changed-stock")) {
+            Path db = seed("publication-refusal-" + state, state.equals("committed"));
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            if (state.equals("independent")) Files.write(marker(db), evidence);
+            else Files.createLink(marker(db), receipt(db));
+            if (state.equals("mixed")) {
+                try (var c = open(db); var update = c.prepareStatement("UPDATE ItemStack SET Item=? WHERE ItemID='10'")) {
+                    update.setString(1, CHANGES.getFirst().after()); update.executeUpdate();
+                }
+            }
+            if (state.equals("changed-stock")) {
+                try (var c = open(db); var sql = c.createStatement()) {
+                    sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+                }
+            }
+            List<String> amounts = stock(db), items = templates(db);
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                String auth = state.equals("foreign") ? "b".repeat(64) : AUTHORIZATION;
+                if (state.equals("foreign") || state.equals("independent")) {
+                    assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedPublication(
+                        () -> open(db), lease, () -> true, db, auth));
+                } else {
+                    assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedPublication(
+                        () -> open(db), lease, () -> true, db, auth));
+                }
+                assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+                assertArrayEquals(evidence, Files.readAllBytes(marker(db)));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+                assertThrows(SQLException.class, () -> DrawerTextureStartupGuard.requireClear(db.getParent()));
+            }
+        }
+    }
+
     @Test void absentAuthorizationOrWrongLeaseRefusesBeforeConnectionOpen() throws Exception {
         Path db = seed("authorization", false);
         Path other = Files.createDirectory(directory.resolve("other"));

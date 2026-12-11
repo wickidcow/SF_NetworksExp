@@ -18,7 +18,7 @@ import java.util.function.BooleanSupplier;
  */
 final class DrawerTextureReceiptRecovery {
     private static final int MAX_BYTES = 32 * 1024 * 1024;
-    private enum Interruption { NONE, MARKER_ONLY, ACTIVE_AND_MARKER, BEFORE_ARCHIVE }
+    private enum Interruption { NONE, MARKER_ONLY, ACTIVE_AND_MARKER, BEFORE_ARCHIVE, BEFORE_PUBLICATION }
 
     private DrawerTextureReceiptRecovery() { }
 
@@ -79,6 +79,13 @@ final class DrawerTextureReceiptRecovery {
         return resolveInterrupted(factory, lease, authorized, database, authorization, Interruption.BEFORE_ARCHIVE);
     }
 
+    /** Explicit recovery of a fully written but interrupted ALL_BEFORE publication; never reapply the batch. */
+    static Path resolveInterruptedPublication(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, BooleanSupplier authorized, Path database, String authorization)
+            throws SQLException, IOException {
+        return resolveInterrupted(factory, lease, authorized, database, authorization, Interruption.BEFORE_PUBLICATION);
+    }
+
     private static Path resolveInterrupted(DrawerTextureTransaction.ConnectionFactory factory,
             DrawerDatabaseLease lease, BooleanSupplier authorized, Path database, String authorization,
             Interruption interrupted) throws SQLException, IOException {
@@ -92,8 +99,9 @@ final class DrawerTextureReceiptRecovery {
         DrawerDatabasePath binding = DrawerDatabasePath.capture(db);
         BooleanSupplier owned = () ->
             authorized.getAsBoolean() && lease.owns(db.getParent()) && binding.isCurrent();
-        return resolveBound(factory, db, authorization, DrawerTextureRowUpdate.ReceiptState.ALL_AFTER,
-            owned, null, interrupted);
+        var expected = interrupted == Interruption.BEFORE_PUBLICATION
+            ? DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE : DrawerTextureRowUpdate.ReceiptState.ALL_AFTER;
+        return resolveBound(factory, db, authorization, expected, owned, null, interrupted);
     }
 
     private static Path resolveBound(DrawerTextureTransaction.ConnectionFactory factory, Path db,
@@ -133,6 +141,10 @@ final class DrawerTextureReceiptRecovery {
         requireOwner(owned);
         // Preserve the previously qualified explicit recovery path and archive naming.
         // New live committed retirement adds a separate durable marker and independent copy.
+        if (interrupted == Interruption.BEFORE_PUBLICATION) {
+            Path completed = DrawerTexturePublicationRecovery.finish(active, evidence, owned);
+            return DrawerTextureReceiptArchive.retire(completed, evidence, owned);
+        }
         if (interrupted == Interruption.BEFORE_ARCHIVE) {
             return DrawerTextureInterruptedArchive.resumeBeforeArchive(active, evidence, owned);
         }
@@ -184,7 +196,13 @@ final class DrawerTextureReceiptRecovery {
         try {
             Path amounts = DrawerRecoveryJournal.pathFor(database.getParent());
             Path templates = DrawerTemplateJournal.pathFor(database.getParent());
-            if (interrupted != Interruption.NONE) {
+            if (interrupted == Interruption.BEFORE_PUBLICATION) {
+                if (!MessageDigest.isEqual(evidence, DrawerTextureReceipt.verifiedInterruptedBeforePayload(
+                    connection, database, database.resolveSibling(DrawerTextureReceipt.FILE_NAME),
+                    amounts, templates, authorization))) {
+                    throw new IOException("Interrupted drawer publication receipt bytes changed");
+                }
+            } else if (interrupted != Interruption.NONE) {
                 if (!MessageDigest.isEqual(evidence, DrawerTextureReceipt.verifiedInterruptedCommittedPayload(
                     connection, database, database.resolveSibling(DrawerTextureReceipt.FILE_NAME),
                     amounts, templates, authorization, interrupted != Interruption.MARKER_ONLY))) {
