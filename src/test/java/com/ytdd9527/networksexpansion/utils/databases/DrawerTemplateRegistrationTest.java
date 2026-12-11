@@ -474,7 +474,8 @@ class DrawerTemplateRegistrationTest {
         }
         sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7,'" + id + "',11),(7,'" + alias + "',29)");
         SQLException failure = assertThrows(SQLException.class, this::openRuntime);
-        assertTrue(failure.getMessage().contains("Noncanonical Networks drawer template ID"));
+        // Indexed-stock preflight rejects the alias before template hydration.
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock identity or amount"));
         assertEquals(2, templateRows());
         assertEquals(original, payload(id));
         assertEquals(11, storedAmount(7, id));
@@ -485,6 +486,39 @@ class DrawerTemplateRegistrationTest {
                 assertTrue(data.next());
                 assertEquals(serialized, data.getString(1));
                 assertEquals(29, data.getInt(2));
+                assertFalse(data.next());
+            }
+        }
+    }
+
+    @Test
+    void unreferencedAliasedTemplateStillRefusesStartupBeforeCachePublication() throws Exception {
+        ItemStack original = token("canonical", 11);
+        int id = source.getItemId(original);
+        assertTrue(queue.awaitDrained(5_000));
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        String alias = "0" + id;
+        String serialized = DataSource.getBase64String(token("different-owner-data", 3));
+        try (Connection connection = connection();
+             var row = connection.prepareStatement("INSERT INTO ItemStack (ItemID,Item) VALUES (?,?)")) {
+            row.setString(1, alias);
+            row.setString(2, serialized);
+            assertEquals(1, row.executeUpdate());
+        }
+        // Keep stock canonical so startup reaches the separate template identity gate.
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7,'" + id + "',11)");
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Noncanonical Networks drawer template ID"));
+        assertEquals(2, templateRows());
+        assertEquals(original, payload(id));
+        assertEquals(11, storedAmount(7, id));
+        try (Connection connection = connection();
+             var row = connection.prepareStatement("SELECT Item FROM ItemStack WHERE ItemID=?")) {
+            row.setString(1, alias);
+            try (var data = row.executeQuery()) {
+                assertTrue(data.next());
+                assertEquals(serialized, data.getString(1));
                 assertFalse(data.next());
             }
         }
