@@ -137,7 +137,7 @@ public final class DataSource implements AutoCloseable {
                 StorageUnitType[] types = StorageUnitType.values();
                 int ordinal = Math.floorMod(result.getInt("SizeType"), types.length);
                 return new StorageUnitData(
-                    result.getInt("ContainerID"),
+                    DrawerStartupSnapshot.canonicalId(result.getString("ContainerID")),
                     result.getString("PlayerUUID"),
                     types[ordinal],
                     result.getBoolean("IsPlaced"),
@@ -145,9 +145,7 @@ public final class DataSource implements AutoCloseable {
                     loadStoredItems(id));
             }
         } catch (SQLException exception) {
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-loading-data"));
-            Debug.trace(exception);
-            return null;
+            throw new IllegalStateException("Could not load complete Networks drawer: " + id, exception);
         }
     }
 
@@ -432,12 +430,10 @@ public final class DataSource implements AutoCloseable {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, DataStorage.formatLocation(location));
             try (ResultSet result = statement.executeQuery()) {
-                return result.next() ? result.getInt(1) : -1;
+                return result.next() ? DrawerStartupSnapshot.canonicalId(result.getString(1)) : -1;
             }
         } catch (SQLException exception) {
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-fixing-data"));
-            Debug.trace(exception);
-            return -1;
+            throw new IllegalStateException("Could not resolve Networks drawer location", exception);
         }
     }
 
@@ -831,23 +827,18 @@ public final class DataSource implements AutoCloseable {
         });
     }
 
-    private @NotNull ConcurrentHashMap<Integer, ItemContainer> loadStoredItems(int containerId) {
+    private @NotNull ConcurrentHashMap<Integer, ItemContainer> loadStoredItems(int containerId) throws SQLException {
+        // Never publish a partial balance after a cursor failure or an unresolved template.
+        // The original SQL rows remain reserved for recovery.
+        Map<Integer, Integer> snapshot = DrawerStartupSnapshot.stock(connection, containerId, itemMap);
         ConcurrentHashMap<Integer, ItemContainer> stored = new ConcurrentHashMap<>();
-        String sql = "SELECT ItemID, Amount FROM " + DataTables.ITEM_STORED + " WHERE ContainerID = ?;";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setInt(1, containerId);
-            try (ResultSet result = statement.executeQuery()) {
-                while (result.next()) {
-                    int itemId = result.getInt("ItemID");
-                    ItemStack item = itemMap.get(itemId);
-                    if (item != null) {
-                        stored.put(itemId, new ItemContainer(itemId, item, result.getInt("Amount")));
-                    }
-                }
+        for (Map.Entry<Integer, Integer> entry : snapshot.entrySet()) {
+            int itemId = entry.getKey();
+            ItemStack item = itemMap.get(itemId);
+            if (item == null) {
+                throw new SQLException("Networks drawer template disappeared during load: " + itemId);
             }
-        } catch (SQLException exception) {
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-loading-storage"));
-            Debug.trace(exception);
+            stored.put(itemId, new ItemContainer(itemId, item, entry.getValue()));
         }
         return stored;
     }

@@ -593,6 +593,62 @@ class DrawerTemplateRegistrationTest {
         assertTrue(legacyStockIndexExists());
     }
 
+    @Test
+    void unresolvedStockPreventsPartialDrawerPublicationAndPreservesRows() throws Exception {
+        int known = source.getItemId(token("known", 1));
+        assertTrue(queue.awaitDrained(5_000));
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,0,'')");
+        sql("INSERT INTO ItemStored VALUES ('7','" + known + "','13'),('7','2000','29')");
+        List<String> before = legacyStockRows();
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        assertInstanceOf(SQLException.class, failure.getCause());
+        assertEquals(before, legacyStockRows());
+        DataStorage.requestStorageData(7);
+        assertTrue(queue.awaitDrained(5_000));
+        assertFalse(DataStorage.isContainerLoaded(7));
+        assertTrue(DataStorage.getCachedStorageData(7).isEmpty());
+        assertEquals(0, DataStorage.getLoadingContainerCount());
+        assertEquals(before, legacyStockRows());
+    }
+
+    @Test
+    void completeDrawerLookupConservesMaximumAndOtherOwners() throws Exception {
+        int known = source.getItemId(token("known", 1));
+        assertTrue(queue.awaitDrained(5_000));
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,0,''),"
+            + "('8','00000000-0000-0000-0000-000000000002',0,0,'')");
+        sql("INSERT INTO ItemStored VALUES ('7','" + known + "','2147483647'),('8','" + known + "','91')");
+        List<String> before = legacyStockRows();
+        try (var slimefun = mockStatic(SlimefunItem.class)) {
+            StorageUnitData first = source.getStorageData(7);
+            StorageUnitData second = source.getStorageData(8);
+            assertNotNull(first);
+            assertNotNull(second);
+            assertEquals(2147483647, first.getStoredItemsMap().get(known).getAmount());
+            assertEquals(91, second.getStoredItemsMap().get(known).getAmount());
+            assertEquals(UUID.fromString("00000000-0000-0000-0000-000000000001"), first.getOwner().getUniqueId());
+            assertEquals(UUID.fromString("00000000-0000-0000-0000-000000000002"), second.getOwner().getUniqueId());
+        }
+        assertNull(source.getStorageData(9));
+        assertEquals(before, legacyStockRows());
+    }
+
+    @Test
+    void malformedRuntimeStockAndSqlFailureAreNotEmptySuccessfulLookups() throws Exception {
+        int known = source.getItemId(token("known", 1));
+        assertTrue(queue.awaitDrained(5_000));
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,0,'')");
+        sql("INSERT INTO ItemStored VALUES ('7','" + known + "','2147483648')");
+        List<String> before = legacyStockRows();
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        assertEquals(before, legacyStockRows());
+        // Deliberately destroy only this disposable fixture's table to reproduce a read failure.
+        sql("DROP TABLE ItemStored");
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        sql("DROP TABLE Container");
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+    }
+
     private void prepareLegacyStockFold(String values) throws Exception {
         assertTrue(queue.shutdown(5_000));
         source.close();

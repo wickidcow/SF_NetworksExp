@@ -53,6 +53,28 @@ final class DrawerStartupSnapshot {
         return snapshot;
     }
 
+    static Map<Integer, Integer> stock(Connection connection, int containerId, Map<Integer, ?> templates)
+        throws SQLException {
+        Map<Integer, Integer> snapshot = new LinkedHashMap<>();
+        try (var statement = connection.prepareStatement(
+            "SELECT ItemID, Amount, typeof(ItemID), typeof(Amount) FROM main.ItemStored WHERE ContainerID = ?")) {
+            statement.setInt(1, containerId);
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    if (!"text".equals(rows.getString(3)) || !"text".equals(rows.getString(4))) {
+                        throw new SQLException("Invalid Networks drawer stock encoding: " + containerId);
+                    }
+                    int itemId = canonicalId(rows.getString(1));
+                    int amount = canonicalId(rows.getString(2));
+                    if (!templates.containsKey(itemId) || snapshot.putIfAbsent(itemId, amount) != null) {
+                        throw new SQLException("Unresolved or duplicate Networks drawer stock: " + containerId + "/" + itemId);
+                    }
+                }
+            }
+        }
+        return snapshot;
+    }
+
     static int canonicalId(String value) throws SQLException {
         try {
             int id = Integer.parseInt(value);

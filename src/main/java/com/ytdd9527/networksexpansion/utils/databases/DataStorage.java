@@ -2,7 +2,6 @@ package com.ytdd9527.networksexpansion.utils.databases;
 
 import com.balugaq.netex.api.data.StorageUnitData;
 import com.balugaq.netex.api.enums.StorageUnitType;
-import com.balugaq.netex.utils.Debug;
 import com.balugaq.netex.utils.Lang;
 import io.github.sefiraat.networks.Networks;
 import org.bukkit.Bukkit;
@@ -455,8 +454,10 @@ public final class DataStorage {
             // A missing row is still a completed lookup. Older builds left it permanently loading.
             STATE.put(id, LoadState.LOADED);
         } catch (RuntimeException exception) {
-            STATE.remove(id);
-            Debug.trace(exception);
+            // A failed lookup is not a completed missing-row lookup. Permit a later
+            // retry, and prevent restoreFromLocation from delivering an empty success.
+            STATE.remove(id, LoadState.LOADING);
+            throw exception;
         }
     }
 
