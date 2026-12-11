@@ -90,4 +90,78 @@ class DrawerDatabaseLeaseTest {
             assertFalse(lease.owns(directory));
         }
     }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void hardLinkedOwnerRefusalDoesNotReleaseOriginalProcessLock() throws Exception {
+        Path other = Files.createDirectory(directory.resolve("other"));
+        Path lock = directory.resolve(DrawerDatabaseLease.FILE_NAME);
+        Path alias = other.resolve(DrawerDatabaseLease.FILE_NAME);
+        Path database = directory.resolve("CargoStorageUnits.db");
+        byte[] before = {1, 4, 9};
+        Files.write(database, before);
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertEquals(10, externalLockAttempt(lock));
+            Files.createLink(alias, lock);
+            try {
+                assertThrows(IOException.class, () -> DrawerDatabaseLease.acquire(other));
+            } finally {
+                Files.delete(alias);
+            }
+            assertTrue(lease.owns(directory));
+            // isValid() alone is insufficient: on POSIX the rejected channel
+            // can release the first lock even though Java still reports it valid.
+            assertEquals(10, externalLockAttempt(lock));
+            assertArrayEquals(before, Files.readAllBytes(database));
+        }
+        assertEquals(11, externalLockAttempt(lock));
+        try (var first = DrawerDatabaseLease.acquire(directory);
+             var second = DrawerDatabaseLease.acquire(other)) {
+            assertTrue(first.owns(directory));
+            assertTrue(second.owns(other));
+        }
+        assertArrayEquals(before, Files.readAllBytes(database));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void observedHardLinkLossCannotBeReversedByRemovingAlias() throws Exception {
+        Path lock = directory.resolve(DrawerDatabaseLease.FILE_NAME);
+        Path alias = directory.resolve("alias");
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            Files.createLink(alias, lock);
+            assertFalse(lease.owns(directory));
+            Files.delete(alias);
+            assertFalse(lease.owns(directory));
+            assertEquals(10, externalLockAttempt(lock));
+        }
+        assertEquals(11, externalLockAttempt(lock));
+    }
+
+    private static int externalLockAttempt(Path lock) throws Exception {
+        Path javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java");
+        Path classes = Path.of(ExternalDrawerLockProbe.class.getProtectionDomain()
+            .getCodeSource().getLocation().toURI());
+        Process child = new ProcessBuilder(javaExecutable.toString(), "-cp", classes.toString(),
+            ExternalDrawerLockProbe.class.getName(), lock.toString()).inheritIO().start();
+        try {
+            assertTrue(child.waitFor(10, java.util.concurrent.TimeUnit.SECONDS), "Child lock probe timed out");
+            return child.exitValue();
+        } finally {
+            if (child.isAlive()) child.destroyForcibly();
+        }
+    }
+}
+
+/** JDK-only child process; never imports JUnit or opens the database. */
+final class ExternalDrawerLockProbe {
+    public static void main(String[] args) throws Exception {
+        try (var channel = java.nio.channels.FileChannel.open(Path.of(args[0]),
+                java.nio.file.StandardOpenOption.WRITE)) {
+            var lock = channel.tryLock();
+            if (lock == null) System.exit(10);
+            lock.release();
+        }
+        System.exit(11);
+    }
 }

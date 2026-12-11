@@ -123,6 +123,17 @@ final class DrawerDatabaseLease implements AutoCloseable {
     }
 
     private static Object ordinaryFileKey(Path file) throws IOException {
+        // POSIX process locks can be released by closing ANY descriptor for
+        // the same inode. A second owner path hard-linked to this lock must
+        // therefore be refused before opening a channel, not just at tryLock.
+        if (file.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+            var attrs = Files.readAttributes(file, "unix:isRegularFile,fileKey,nlink", LinkOption.NOFOLLOW_LINKS);
+            if (!Boolean.TRUE.equals(attrs.get("isRegularFile"))
+                || !Integer.valueOf(1).equals(attrs.get("nlink")) || attrs.get("fileKey") == null) {
+                throw new IOException("Drawer owner lock is not a singly linked ordinary file");
+            }
+            return attrs.get("fileKey");
+        }
         var attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!attrs.isRegularFile()) throw new IOException("Drawer owner lock is not an ordinary file");
         // Providers without a stable file key retain only cooperative lock checks.
