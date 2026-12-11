@@ -571,6 +571,76 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void legacyStockFoldCannotFireTriggerThatIncreasesBalances() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29'),('8','2','91')");
+        sql("CREATE TRIGGER alter_stock AFTER INSERT ON ItemStored BEGIN UPDATE ItemStored "
+            + "SET Amount=CAST(NEW.Amount AS INTEGER)+1 WHERE rowid=NEW.rowid; END");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Legacy Networks stock triggers are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+    }
+
+    @Test
+    void legacyStockFoldCannotFireTriggerThatDeletesForeignRows() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE TABLE ForeignStock (Sentinel TEXT)");
+        sql("INSERT INTO ForeignStock VALUES ('preserve')");
+        sql("CREATE TRIGGER stock_delete AFTER DELETE ON ItemStored BEGIN DELETE FROM ForeignStock; END");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Legacy Networks stock triggers are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT Sentinel FROM ForeignStock")) {
+            assertTrue(rows.next());
+            assertEquals("preserve", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void legacyStockFoldCannotCascadeDeleteForeignOwnerRows() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('8','2','91')");
+        sql("CREATE UNIQUE INDEX unique_container ON ItemStored(ContainerID)");
+        sql("CREATE TABLE ForeignOwner (ContainerID CHAR(8) REFERENCES ItemStored(ContainerID) ON DELETE CASCADE)");
+        sql("INSERT INTO ForeignOwner VALUES ('7')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Legacy Networks stock foreign references are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ContainerID FROM ForeignOwner")) {
+            assertTrue(rows.next());
+            assertEquals("7", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void legacyStockFoldCannotDiscardUnrecognizedCustodyColumns() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("ALTER TABLE ItemStored ADD COLUMN Custody TEXT DEFAULT 'preserve'");
+        sql("UPDATE ItemStored SET Custody='different-owner' WHERE Amount='29'");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Unsupported legacy Networks stock table"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT Custody FROM ItemStored ORDER BY Amount")) {
+            assertTrue(rows.next());
+            assertEquals("preserve", rows.getString(1));
+            assertTrue(rows.next());
+            assertEquals("different-owner", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
     void namedNonuniqueStockIndexCannotAdmitDuplicateBalances() throws Exception {
         prepareLegacyStockFold("('7','1','11'),('7','1','29')");
         sql("CREATE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID,ItemID)");

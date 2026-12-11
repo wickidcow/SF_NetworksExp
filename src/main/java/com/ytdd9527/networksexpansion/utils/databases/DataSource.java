@@ -571,25 +571,10 @@ public final class DataSource implements AutoCloseable {
                 // Older Networks builds could write duplicate rows for one container/item pair.
                 // Merge them transactionally before adding the uniqueness guarantee.
                 // SQLite SUM can exceed the runtime int range.
-                statement.execute("DROP TABLE IF EXISTS temp.Networks_ItemStored_Merged;");
-                statement.execute("CREATE TEMP TABLE Networks_ItemStored_Merged AS "
-                    + "SELECT ContainerID, ItemID, SUM(CAST(Amount AS INTEGER)) AS Amount "
-                    + "FROM " + DataTables.ITEM_STORED + " GROUP BY ContainerID, ItemID;");
-                try (ResultSet invalid = statement.executeQuery(
-                    "SELECT 1 FROM temp.Networks_ItemStored_Merged WHERE typeof(Amount) <> 'integer'"
-                        + " OR Amount NOT BETWEEN 0 AND 2147483647 LIMIT 1;")) {
-                    if (invalid.next()) {
-                        throw new SQLException("Legacy Networks stock total exceeds runtime range; original rows retained");
-                    }
-                }
-                statement.execute("DELETE FROM " + DataTables.ITEM_STORED + ";");
-                statement.execute("INSERT INTO " + DataTables.ITEM_STORED
-                    + " (ContainerID, ItemID, Amount) SELECT ContainerID, ItemID, Amount "
-                    + "FROM temp.Networks_ItemStored_Merged;");
-                statement.execute("DROP TABLE temp.Networks_ItemStored_Merged;");
+                DrawerLegacyStockFold.fold(connection);
             }
 
-            statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS " + DataTables.ITEM_STORED_UNIQUE_INDEX
+            statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS main." + DataTables.ITEM_STORED_UNIQUE_INDEX
                 + " ON " + DataTables.ITEM_STORED + " (ContainerID, ItemID);");
             if (!DrawerStockIndexGuard.exists(connection)) {
                 throw new SQLException("Missing Networks stock uniqueness index after creation");
