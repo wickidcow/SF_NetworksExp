@@ -159,6 +159,13 @@ final class DrawerTextureCandidateReview {
             rows = snapshot.templates().entrySet().iterator();
         }
 
+        /** Called by the ownership worker between scheduled primary-thread slices.
+         * Does no item decoding and must not be invoked on the primary thread.
+         */
+        void reportCompletedBatches() {
+            grant.reportCompletedBatches(snapshot);
+        }
+
         Reviewed step() throws SQLException {
             if (failed) throw new SQLException("Drawer semantic review already failed");
             try {
@@ -169,9 +176,11 @@ final class DrawerTextureCandidateReview {
                 // Decode at most eight historical rows per tick. Native serialization is
                 // never performed on the SQL worker by this preparation path.
                 long started = System.nanoTime();
+                boolean didWork = false;
                 for (int count = 0; count < 8 && rows.hasNext()
                     && (count == 0 || System.nanoTime() - started < 2_000_000L); count++) {
                     var row = rows.next();
+                    didWork = true;
                     String payload = row.getValue();
                     payloadBytes += payload.getBytes(StandardCharsets.UTF_8).length;
                     if (payloadBytes > DrawerTextureAdmission.MAX_TEMPLATE_BYTES || payload.indexOf(0) >= 0) {
@@ -211,11 +220,15 @@ final class DrawerTextureCandidateReview {
                     }
                     replacements.put(row.getKey(), decoded);
                 }
-                if (rows.hasNext()) return null;
+                if (rows.hasNext()) {
+                    if (didWork) grant.completedBatch();
+                    return null;
+                }
                 if (matching == null) {
                     if (!replacements.keySet().equals(selected.keySet())) throw new SQLException("Missing drawer candidate row");
                     if (selection != null && replacements.isEmpty()) {
                         if (!snapshot.authorized()) throw new SQLException("Drawer semantic review grant expired");
+                        if (didWork) grant.completedBatch();
                         result = new Reviewed(snapshot, changes, selection.finish());
                         return result;
                     }
@@ -225,13 +238,18 @@ final class DrawerTextureCandidateReview {
                 // At most 64 indexing/self/peer operations, up to 512 matcher calls.
                 boolean matched = false;
                 for (int count = 0; count < 64 && System.nanoTime() - started < 2_000_000L; count++) {
+                    didWork = true;
                     if (matching.step(1)) {
                         matched = true;
                         break;
                     }
                 }
-                if (!matched) return null;
+                if (!matched) {
+                    if (didWork) grant.completedBatch();
+                    return null;
+                }
                 if (!snapshot.authorized()) throw new SQLException("Drawer semantic review grant expired");
+                if (didWork) grant.completedBatch();
                 result = new Reviewed(snapshot, changes, selection == null ? null : selection.finish());
                 return result;
             } catch (IOException | ClassNotFoundException | RuntimeException | LinkageError failure) {

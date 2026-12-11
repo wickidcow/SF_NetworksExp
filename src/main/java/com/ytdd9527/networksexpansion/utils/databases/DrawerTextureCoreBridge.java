@@ -39,6 +39,7 @@ final class DrawerTextureCoreBridge {
     private final Method authorization;
     private final Method complete;
     private final Method close;
+    private final Method reportProgress;
 
     DrawerTextureCoreBridge(Plugin owner, Object service, Class<?> grantType) throws ReflectiveOperationException {
         this.owner = Objects.requireNonNull(owner);
@@ -76,6 +77,9 @@ final class DrawerTextureCoreBridge {
         authorization = exact(grantType, "authorization", String.class);
         complete = exact(grantType, "complete", boolean.class);
         close = exact(grantType, "close", void.class);
+        boolean advertisesProgress = Arrays.stream(grantType.getMethods())
+            .anyMatch(method -> method.getName().equals("reportProgress"));
+        reportProgress = advertisesProgress ? exact(grantType, "reportProgress", boolean.class, long.class) : null;
     }
 
     static Optional<DrawerTextureCoreBridge> discover(Plugin owner) throws ReflectiveOperationException {
@@ -163,6 +167,7 @@ final class DrawerTextureCoreBridge {
         private final Object raw;
         private final BooleanSupplier supplier;
         private final String id;
+        private final DrawerTextureProgress progress = new DrawerTextureProgress();
 
         private Grant(Object raw) {
             this.raw = raw;
@@ -215,6 +220,28 @@ final class DrawerTextureCoreBridge {
                 throw new IllegalStateException("Numeric drawer classification lost authority or detached identity");
             }
             return new Preparation(kind, after);
+        }
+
+        /** Record actual completed primary-thread review work, never an idle poll or dispatch. */
+        void completedBatch() { progress.completedBatch(); }
+
+        /** SQL/ownership worker only. The same grant counter spans all review phases. */
+        void reportCompletedBatches(DrawerTextureReviewSnapshot snapshot) {
+            if (Bukkit.isPrimaryThread() || !snapshot.matchesGrant(this)) {
+                throw new IllegalStateException("Drawer progress requires the same grant on the ownership worker");
+            }
+            try {
+                // Older core shapes retain the original timeout; no renewal is inferred.
+                progress.report(snapshot::owned, count -> reportProgress == null
+                    || (Boolean) invoke(reportProgress, raw, count));
+            } catch (RuntimeException | Error failure) {
+                try {
+                    close();
+                } catch (RuntimeException | Error closeFailure) {
+                    if (closeFailure != failure) failure.addSuppressed(closeFailure);
+                }
+                throw failure;
+            }
         }
 
         // The caller must verify and archive all receipts before signaling completion.
