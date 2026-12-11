@@ -84,6 +84,30 @@ class DrawerTextureTransactionSqliteTest {
         assertTrue(Files.isRegularFile(directory.resolve(DrawerTextureReceipt.FILE_NAME)));
     }
 
+    @Test void migrationRejectsForeignFactoryConnectionBeforeAnySemanticWork() throws Exception {
+        Path db = seed();
+        Path foreign = Files.createDirectory(directory.resolve("foreign")).resolve("CargoStorageUnits.db");
+        try (var c = DriverManager.getConnection("jdbc:sqlite:" + foreign); var sql = c.createStatement()) {
+            sql.execute("CREATE TABLE Sentinel (Value INTEGER)");
+            sql.execute("INSERT INTO Sentinel VALUES (731)");
+        }
+        String before = query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'");
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            Connection misrouted = DriverManager.getConnection("jdbc:sqlite:" + foreign);
+            try {
+                assertThrows(SQLException.class, () -> DrawerTextureTransaction.migrate(
+                    () -> misrouted, lease, () -> true, db, AUTHORIZATION, CHANGES));
+                assertTrue(misrouted.isClosed());
+            } finally {
+                if (!misrouted.isClosed()) misrouted.close();
+            }
+            assertTrue(lease.owns(db.getParent()));
+        }
+        assertEquals(before, query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+        assertEquals("731", query(foreign, "SELECT Value FROM Sentinel"));
+        assertFalse(Files.exists(directory.resolve(DrawerTextureReceipt.FILE_NAME)));
+    }
+
     @Test void foreignLedgerChangeAfterCommitIsDetectedWithoutRewritingOrDiscardingReceipt() throws Exception {
         Path db = seed();
         AtomicInteger opens = new AtomicInteger();

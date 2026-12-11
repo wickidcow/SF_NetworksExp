@@ -43,7 +43,7 @@ final class DrawerTextureReceiptRecovery {
         byte[] evidence = read(receipt);
         // First classify the exact original evidence before checkpointing any
         // database. A mixed, foreign or corrupt receipt must remain active.
-        try (Connection connection = factory.open()) {
+        try (Connection connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
             configure(connection);
             verify(connection, db, receipt, authorization, expected, evidence, owned);
         }
@@ -51,7 +51,7 @@ final class DrawerTextureReceiptRecovery {
         // An earlier commit may have reached WAL without a durable receipt
         // resolution. Force a complete checkpoint on a fresh idle connection,
         // then classify again before any archive name can be published.
-        try (Connection connection = factory.open()) {
+        try (Connection connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
             configure(connection);
             requireDatabase(connection, db);
             requireOwner(owned);

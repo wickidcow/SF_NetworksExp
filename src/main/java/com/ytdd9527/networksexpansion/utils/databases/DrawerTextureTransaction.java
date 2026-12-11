@@ -46,7 +46,8 @@ final class DrawerTextureTransaction {
         Path amounts = DrawerRecoveryJournal.pathFor(directory);
         Path templates = DrawerTemplateJournal.pathFor(directory);
         List<DrawerTextureRowUpdate.Change> changes = List.copyOf(proposed);
-        execute(factory, stillAuthorizedAndOwned, new Work() {
+        execute(() -> DrawerDatabaseConnection.verifyOpened(factory.open(), db, stillAuthorizedAndOwned),
+            stillAuthorizedAndOwned, new Work() {
             @Override
             public void prepare(Connection connection) throws SQLException, IOException {
                 DrawerTextureCandidateReview.requireSafe(connection, amounts, templates, changes);

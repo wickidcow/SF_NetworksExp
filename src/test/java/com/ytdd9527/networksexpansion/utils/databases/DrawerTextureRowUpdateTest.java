@@ -81,7 +81,7 @@ class DrawerTextureRowUpdateTest {
 
     @Test
     void durableTextureReceiptBindsExactRowsAndAllLedgerStateAcrossReopen() throws Exception {
-        Path database = directory.resolve("receipt.db");
+        Path database = directory.resolve("CargoStorageUnits.db");
         Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
         Path amount = directory.resolve("amount.tsv");
         Path templates = directory.resolve("templates.tsv");
@@ -141,7 +141,7 @@ class DrawerTextureRowUpdateTest {
 
     @Test
     void foldedHistoricalReceiptRetainsExactBeforeBytesThroughRollbackAndCommit() throws Exception {
-        Path database = directory.resolve("folded.db");
+        Path database = directory.resolve("CargoStorageUnits.db");
         Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
         Path amount = directory.resolve("amount.tsv");
         Path templates = directory.resolve("templates.tsv");
@@ -187,8 +187,8 @@ class DrawerTextureRowUpdateTest {
 
     @Test
     void receiptRefusesDifferentDatabaseAndNoncanonicalPayloadBeforeWriting() throws Exception {
-        Path database = directory.resolve("first.db");
-        Path other = directory.resolve("second.db");
+        Path database = directory.resolve("CargoStorageUnits.db");
+        Path other = Files.createDirectory(directory.resolve("foreign")).resolve("CargoStorageUnits.db");
         Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
         Path amount = directory.resolve("amount.tsv");
         Path templates = directory.resolve("templates.tsv");

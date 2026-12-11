@@ -159,6 +159,37 @@ class DrawerTextureReceiptRecoveryTest {
         }
     }
 
+    @Test void misroutedFirstOrSecondConnectionLeavesBothReceiptsAndStockExact() throws Exception {
+        Path db = seed("bound-owner", true);
+        Path foreign = seed("foreign-owner", false);
+        byte[] original = Files.readAllBytes(receipt(db));
+        byte[] foreignOriginal = Files.readAllBytes(receipt(foreign));
+        List<String> amounts = stock(db), items = templates(db);
+        List<String> foreignAmounts = stock(foreign), foreignItems = templates(foreign);
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            for (int wrongOpen : List.of(1, 2)) {
+                AtomicInteger opens = new AtomicInteger();
+                Connection misrouted = open(foreign);
+                try {
+                    assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolve(
+                        () -> opens.incrementAndGet() == wrongOpen ? misrouted : open(db),
+                        lease, () -> true, db, AUTHORIZATION, ALL_AFTER));
+                    assertEquals(wrongOpen, opens.get());
+                    assertTrue(misrouted.isClosed());
+                } finally {
+                    if (!misrouted.isClosed()) misrouted.close();
+                }
+                assertArrayEquals(original, Files.readAllBytes(receipt(db)));
+                assertArrayEquals(foreignOriginal, Files.readAllBytes(receipt(foreign)));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+                assertEquals(foreignAmounts, stock(foreign));
+                assertEquals(foreignItems, templates(foreign));
+                assertTrue(lease.owns(db.getParent()));
+            }
+        }
+    }
+
     @Test void absentAuthorizationOrWrongLeaseRefusesBeforeConnectionOpen() throws Exception {
         Path db = seed("authorization", false);
         Path other = Files.createDirectory(directory.resolve("other"));
