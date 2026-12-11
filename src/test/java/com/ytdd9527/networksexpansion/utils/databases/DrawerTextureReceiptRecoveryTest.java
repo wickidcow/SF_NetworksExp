@@ -190,6 +190,92 @@ class DrawerTextureReceiptRecoveryTest {
         }
     }
 
+    private Path marker(Path db) {
+        return receipt(db).resolveSibling(DrawerTextureReceipt.FILE_NAME + ".tmp");
+    }
+
+    private Path interruptedArchive(Path db, byte[] evidence) throws Exception {
+        return receipt(db).resolveSibling(DrawerTextureReceipt.FILE_NAME + ".archive-"
+            + java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(evidence)));
+    }
+
+    @Test void markerOnlyRecoveryReclassifiesCommittedRowsAndPreservesArchive() throws Exception {
+        for (boolean linked : List.of(false, true)) {
+            Path db = seed("interrupted-" + linked, true);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            List<String> amounts = stock(db), items = templates(db);
+            Path archive = interruptedArchive(db, evidence);
+            Files.move(receipt(db), marker(db));
+            if (linked) Files.createLink(archive, marker(db));
+            else Files.write(archive, evidence);
+            AtomicInteger opens = new AtomicInteger();
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertThrows(SQLException.class, () -> DrawerTextureStartupGuard.requireClear(db.getParent()));
+                assertEquals(archive, DrawerTextureReceiptRecovery.resolveInterruptedCommitted(() -> {
+                    opens.incrementAndGet();
+                    return open(db);
+                }, lease, () -> true, db, AUTHORIZATION));
+                assertEquals(2, opens.get());
+                assertArrayEquals(evidence, Files.readAllBytes(archive));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+                assertFalse(Files.exists(marker(db)));
+                DrawerTextureStartupGuard.requireClear(db.getParent());
+            }
+        }
+    }
+
+    @Test void markerOnlyRecoveryRejectsBeforeStateForeignAuthorityAndMissingArchive() throws Exception {
+        for (boolean commit : List.of(false, true)) {
+            Path db = seed("interrupted-refusal-" + commit, commit);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            Path archive = interruptedArchive(db, evidence);
+            Files.move(receipt(db), marker(db));
+            List<String> amounts = stock(db), items = templates(db);
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                if (commit) {
+                    assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedCommitted(
+                        () -> open(db), lease, () -> true, db, AUTHORIZATION));
+                }
+                Files.write(archive, evidence);
+                assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedCommitted(
+                    () -> open(db), lease, () -> true, db, "b".repeat(64)));
+                if (!commit) {
+                    assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedCommitted(
+                        () -> open(db), lease, () -> true, db, AUTHORIZATION));
+                }
+                assertArrayEquals(evidence, Files.readAllBytes(marker(db)));
+                assertArrayEquals(evidence, Files.readAllBytes(archive));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+            }
+        }
+    }
+
+    @Test void markerOnlyRecoveryRefusesChangedStockOrActiveReceipt() throws Exception {
+        Path db = seed("interrupted-stock", true);
+        byte[] evidence = Files.readAllBytes(receipt(db));
+        Path archive = interruptedArchive(db, evidence);
+        Files.move(receipt(db), marker(db));
+        Files.write(archive, evidence);
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            try (var c = open(db); var sql = c.createStatement()) {
+                sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+            }
+            List<String> amounts = stock(db), items = templates(db);
+            assertThrows(SQLException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedCommitted(
+                () -> open(db), lease, () -> true, db, AUTHORIZATION));
+            Files.write(receipt(db), evidence);
+            assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.resolveInterruptedCommitted(
+                () -> open(db), lease, () -> true, db, AUTHORIZATION));
+            assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+            assertArrayEquals(evidence, Files.readAllBytes(marker(db)));
+            assertArrayEquals(evidence, Files.readAllBytes(archive));
+            assertEquals(amounts, stock(db));
+            assertEquals(items, templates(db));
+        }
+    }
+
     @Test void absentAuthorizationOrWrongLeaseRefusesBeforeConnectionOpen() throws Exception {
         Path db = seed("authorization", false);
         Path other = Files.createDirectory(directory.resolve("other"));

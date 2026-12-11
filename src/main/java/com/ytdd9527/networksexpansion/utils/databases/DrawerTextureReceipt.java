@@ -95,6 +95,26 @@ final class DrawerTextureReceipt {
         return encode(receipt);
     }
 
+    /** Marker-only recovery requires a fresh database proof, not merely matching archive bytes. */
+    static byte[] verifiedInterruptedCommittedPayload(Connection connection, Path database, Path journal,
+            Path amountJournal, Path templateJournal, String authorization) throws SQLException, IOException {
+        Path target = receiptPath(journal);
+        if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Active drawer texture receipt still present");
+        }
+        DrawerTextureAdmission.requireSupported(connection, amountJournal, templateJournal);
+        requireAuthorization(authorization);
+        Receipt receipt = read(temporary(target));
+        if (!receipt.database().equals(databaseIdentity(connection, database))
+            || !receipt.authorization().equals(authorization)) {
+            throw new IOException("Interrupted drawer receipt database or authorization differs");
+        }
+        if (classify(connection, receipt) != DrawerTextureRowUpdate.ReceiptState.ALL_AFTER) {
+            throw new SQLException("Interrupted drawer receipt does not prove ALL_AFTER");
+        }
+        return encode(receipt);
+    }
+
     private static Receipt inspectableReceipt(Connection connection, Path database, Path journal,
             Path amountJournal, Path templateJournal, String authorization) throws SQLException, IOException {
         Path target = receiptPath(journal);
