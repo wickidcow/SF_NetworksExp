@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -89,13 +90,19 @@ final class DrawerTextureCandidateReview {
         private final DrawerTextureReviewSnapshot snapshot;
         private final List<DrawerTextureRowUpdate.Change> changes;
 
-        private Reviewed(DrawerTextureReviewSnapshot snapshot, List<DrawerTextureRowUpdate.Change> changes) {
+        private final DrawerTextureBatchSelection.Coverage coverage;
+
+        private Reviewed(DrawerTextureReviewSnapshot snapshot, List<DrawerTextureRowUpdate.Change> changes,
+                DrawerTextureBatchSelection.Coverage coverage) {
             this.snapshot = snapshot;
             this.changes = List.copyOf(changes);
+            this.coverage = coverage;
         }
 
         DrawerTextureReviewSnapshot snapshot() { return snapshot; }
         List<DrawerTextureRowUpdate.Change> changes() { return changes; }
+        // Null only for the explicit historical test path, which cannot attest scan coverage.
+        DrawerTextureBatchSelection.Coverage coverage() { return coverage; }
     }
 
     /**
@@ -107,6 +114,7 @@ final class DrawerTextureCandidateReview {
         private final DrawerTextureReviewSnapshot snapshot;
         private final DrawerTextureCoreBridge.Grant grant;
         private final List<DrawerTextureRowUpdate.Change> changes;
+        private final DrawerTextureBatchSelection selection;
         private final Map<Integer, DrawerTextureRowUpdate.Change> selected = new HashMap<>();
         private final Map<Integer, ItemStack> originals = new HashMap<>();
         private final Map<Integer, ItemStack> replacements = new HashMap<>();
@@ -116,6 +124,16 @@ final class DrawerTextureCandidateReview {
         private Reviewed result;
         private long payloadBytes;
 
+        /** Single-pass proposal selection and review. No second decoding pass or JDBC access. */
+        Preparation(DrawerTextureReviewSnapshot snapshot, DrawerTextureCoreBridge.Grant grant) throws SQLException {
+            this.snapshot = Objects.requireNonNull(snapshot);
+            if (!snapshot.matchesGrant(grant)) throw new SQLException("Drawer proposal grant differs from snapshot");
+            this.grant = grant;
+            this.changes = new ArrayList<>();
+            this.selection = new DrawerTextureBatchSelection(snapshot.templates().size(), snapshot.templateBytes());
+            this.rows = snapshot.templates().entrySet().iterator();
+        }
+
         Preparation(DrawerTextureReviewSnapshot snapshot, DrawerTextureCoreBridge.Grant grant,
                 List<DrawerTextureRowUpdate.Change> proposed)
             throws SQLException {
@@ -123,6 +141,7 @@ final class DrawerTextureCandidateReview {
             if (!snapshot.matchesGrant(grant)) throw new SQLException("Drawer proposal grant differs from snapshot");
             this.grant = grant;
             changes = List.copyOf(proposed);
+            selection = null;
             if (changes.isEmpty() || changes.size() > 128) throw new SQLException("Invalid drawer texture batch");
             for (var change : changes) {
                 int id = Integer.parseInt(change.id());
@@ -163,9 +182,20 @@ final class DrawerTextureCandidateReview {
                         throw new SQLException("Invalid or duplicate drawer template: " + row.getKey());
                     }
                     var change = selected.get(row.getKey());
-                    if (change == null) continue;
+                    ItemStack approved;
+                    if (selection != null) {
+                        approved = grant.prepare(before);
+                        String encoded = approved == null ? null : DataSource.getBase64String(approved);
+                        if (!selection.offer(payload, encoded)) continue;
+                        change = new DrawerTextureRowUpdate.Change(Integer.toString(row.getKey()), payload, encoded);
+                        selected.put(row.getKey(), change);
+                        changes.add(change);
+                        payloadBytes += encoded.length();
+                    } else {
+                        if (change == null) continue;
+                        approved = grant.prepare(before);
+                    }
                     ItemStack after = DataSource.getItemStack(change.after());
-                    ItemStack approved = grant.prepare(before);
                     if (approved == null || !Arrays.equals(approved.serializeAsBytes(), after.serializeAsBytes())) {
                         throw new SQLException("Drawer candidate not approved by the current numeric grant: " + row.getKey());
                     }
@@ -179,6 +209,11 @@ final class DrawerTextureCandidateReview {
                 if (rows.hasNext()) return null;
                 if (matching == null) {
                     if (!replacements.keySet().equals(selected.keySet())) throw new SQLException("Missing drawer candidate row");
+                    if (selection != null && replacements.isEmpty()) {
+                        if (!snapshot.authorized()) throw new SQLException("Drawer semantic review grant expired");
+                        result = new Reviewed(snapshot, changes, selection.finish());
+                        return result;
+                    }
                     matching = new DrawerTextureMatchGuard.Review<>(originals, replacements, ItemStack::getType,
                         (stored, query) -> StackUtils.itemsMatch(stored, ItemStackWrapper.wrap(query)));
                 }
@@ -192,7 +227,7 @@ final class DrawerTextureCandidateReview {
                 }
                 if (!matched) return null;
                 if (!snapshot.authorized()) throw new SQLException("Drawer semantic review grant expired");
-                result = new Reviewed(snapshot, changes);
+                result = new Reviewed(snapshot, changes, selection == null ? null : selection.finish());
                 return result;
             } catch (IOException | ClassNotFoundException | RuntimeException | LinkageError failure) {
                 failed = true;

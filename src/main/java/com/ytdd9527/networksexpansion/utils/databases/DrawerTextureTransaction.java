@@ -83,6 +83,7 @@ final class DrawerTextureTransaction {
         Path templates = DrawerTemplateJournal.pathFor(directory);
         String authorization = snapshot.authorization();
         var changes = reviewed.changes();
+        if (changes.isEmpty()) throw new SQLException("No approved drawer changes to migrate");
         execute(() -> DrawerDatabaseConnection.verifyOpened(factory.open(), db, snapshot::owned),
             snapshot::owned, new Work() {
                 @Override

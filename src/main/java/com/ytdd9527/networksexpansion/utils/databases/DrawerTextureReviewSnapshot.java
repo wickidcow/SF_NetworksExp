@@ -20,6 +20,7 @@ final class DrawerTextureReviewSnapshot {
     private final String authorization;
     private final String fingerprint;
     private final Map<Integer, String> templates;
+    private final long templateBytes;
 
     private DrawerTextureReviewSnapshot(Path database, DrawerDatabasePath binding, DrawerDatabaseLease lease,
             BooleanSupplier grant, String authorization, String fingerprint, Map<Integer, String> templates) {
@@ -30,6 +31,8 @@ final class DrawerTextureReviewSnapshot {
         this.authorization = authorization;
         this.fingerprint = fingerprint;
         this.templates = Collections.unmodifiableMap(new LinkedHashMap<>(templates));
+        this.templateBytes = templates.values().stream()
+            .mapToLong(value -> value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length).sum();
     }
 
     static DrawerTextureReviewSnapshot capture(DrawerTextureTransaction.ConnectionFactory factory,
@@ -82,6 +85,7 @@ final class DrawerTextureReviewSnapshot {
     }
 
     Map<Integer, String> templates() { return templates; }
+    long templateBytes() { return templateBytes; }
     Path database() { return database; }
     String authorization() { return authorization; }
     boolean authorized() { return grant.getAsBoolean(); }
