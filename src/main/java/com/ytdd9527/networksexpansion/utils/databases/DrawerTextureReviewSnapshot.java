@@ -1,0 +1,104 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
+
+/** Immutable SQL-only before-image for primary-thread review, bound to one live grant and owner lease. */
+final class DrawerTextureReviewSnapshot {
+    private final Path database;
+    private final DrawerDatabasePath binding;
+    private final DrawerDatabaseLease lease;
+    private final BooleanSupplier grant;
+    private final String authorization;
+    private final String fingerprint;
+    private final Map<Integer, String> templates;
+
+    private DrawerTextureReviewSnapshot(Path database, DrawerDatabasePath binding, DrawerDatabaseLease lease,
+            BooleanSupplier grant, String authorization, String fingerprint, Map<Integer, String> templates) {
+        this.database = database;
+        this.binding = binding;
+        this.lease = lease;
+        this.grant = grant;
+        this.authorization = authorization;
+        this.fingerprint = fingerprint;
+        this.templates = Collections.unmodifiableMap(new LinkedHashMap<>(templates));
+    }
+
+    static DrawerTextureReviewSnapshot capture(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, BooleanSupplier grant, Path database, String authorization)
+        throws SQLException, IOException {
+        Objects.requireNonNull(lease);
+        Objects.requireNonNull(grant);
+        if (authorization == null || !authorization.matches("[0-9a-f]{64}")) {
+            throw new IOException("Missing numeric drawer pass authorization");
+        }
+        Path db = database.toAbsolutePath().normalize();
+        var binding = DrawerDatabasePath.capture(db);
+        BooleanSupplier owned = () -> grant.getAsBoolean() && lease.owns(db.getParent()) && binding.isCurrent();
+        if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
+        try (var connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
+            connection.setAutoCommit(false);
+            try {
+                if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
+                admit(connection, db);
+                String fingerprint = DrawerTextureReceipt.snapshot(connection, List.of());
+                Map<Integer, String> templates = new LinkedHashMap<>();
+                try (var sql = connection.createStatement(); var rows = sql.executeQuery(
+                    "SELECT ItemID, Item FROM main.ItemStack ORDER BY ItemID COLLATE BINARY")) {
+                    while (rows.next()) {
+                        int id = rows.getInt(1);
+                        String encoded = rows.getString(2);
+                        if (id < 0 || encoded == null || templates.size() >= DrawerTextureAdmission.MAX_TEMPLATES
+                            || templates.put(id, encoded) != null) {
+                            throw new SQLException("Invalid drawer review snapshot");
+                        }
+                    }
+                }
+                if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
+                connection.rollback();
+                return new DrawerTextureReviewSnapshot(db, binding, lease, grant, authorization, fingerprint, templates);
+            } catch (SQLException | RuntimeException | Error failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException | RuntimeException | Error rollback) {
+                    if (rollback != failure) failure.addSuppressed(rollback);
+                }
+                throw failure;
+            }
+        }
+    }
+
+    private static void admit(Connection connection, Path db) throws SQLException {
+        DrawerTextureAdmission.requireSupported(connection, DrawerRecoveryJournal.pathFor(db.getParent()),
+            DrawerTemplateJournal.pathFor(db.getParent()));
+    }
+
+    Map<Integer, String> templates() { return templates; }
+    Path database() { return database; }
+    String authorization() { return authorization; }
+    boolean authorized() { return grant.getAsBoolean(); }
+    boolean matchesGrant(DrawerTextureCoreBridge.Grant actual) {
+        return actual != null && grant == actual.supplier() && authorization.equals(actual.authorization());
+    }
+
+    boolean owned() {
+        return authorized() && lease.owns(database.getParent()) && binding.isCurrent();
+    }
+
+    /** Recheck every owner, counter, stock row and unrelated template inside the write transaction. */
+    void requireCurrent(Connection connection) throws SQLException {
+        if (connection.getAutoCommit() || !owned()) throw new SQLException("Drawer review no longer owns the database");
+        admit(connection, database);
+        if (!fingerprint.equals(DrawerTextureReceipt.snapshot(connection, List.of())) || !owned()) {
+            throw new SQLException("Drawer database changed after detached semantic review");
+        }
+    }
+}

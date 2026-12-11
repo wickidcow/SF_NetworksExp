@@ -108,6 +108,46 @@ class DrawerTextureTransactionSqliteTest {
         assertFalse(Files.exists(directory.resolve(DrawerTextureReceipt.FILE_NAME)));
     }
 
+    @Test void detachedSnapshotRejectsUnrelatedOwnerStockOrTemplateChangesBeforeReceipt() throws Exception {
+        Path db = seed();
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            var grant = new java.util.concurrent.atomic.AtomicBoolean(true);
+            DrawerTextureTransaction.ConnectionFactory factory = () -> DriverManager.getConnection("jdbc:sqlite:" + db);
+            var snapshot = DrawerTextureReviewSnapshot.capture(factory, lease, grant::get, db, AUTHORIZATION);
+            assertEquals(CHANGES.getFirst().before(), snapshot.templates().get(10));
+            assertThrows(UnsupportedOperationException.class, () -> snapshot.templates().put(12, "foreign"));
+            try (var c = factory.open()) {
+                c.setAutoCommit(false);
+                snapshot.requireCurrent(c);
+                c.rollback();
+            }
+            for (String mutation : List.of(
+                "UPDATE Container SET PlayerUUID='owner-c' WHERE ContainerID='2'",
+                "UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'",
+                "UPDATE ItemStack SET Item='Y2hhbmdlZA==' WHERE ItemID='11'",
+                "UPDATE Environment SET VarValue='13' WHERE VarName='NEXT_ITEM_ID'")) {
+                var prior = DrawerTextureReviewSnapshot.capture(factory, lease, grant::get, db, AUTHORIZATION);
+                try (var c = factory.open(); var sql = c.createStatement()) {
+                    sql.executeUpdate(mutation);
+                }
+                try (var c = factory.open()) {
+                    c.setAutoCommit(false);
+                    assertThrows(SQLException.class, () -> prior.requireCurrent(c));
+                    c.rollback();
+                }
+            }
+            grant.set(false);
+            try (var c = factory.open()) {
+                c.setAutoCommit(false);
+                assertThrows(SQLException.class, () -> snapshot.requireCurrent(c));
+                c.rollback();
+            }
+            assertFalse(Files.exists(directory.resolve(DrawerTextureReceipt.FILE_NAME)));
+        }
+        assertEquals(CHANGES.getFirst().before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+        assertEquals("18", query(db, "SELECT Amount FROM ItemStored WHERE ContainerID='2' AND ItemID='10'"));
+    }
+
     @Test void foreignLedgerChangeAfterCommitIsDetectedWithoutRewritingOrDiscardingReceipt() throws Exception {
         Path db = seed();
         AtomicInteger opens = new AtomicInteger();

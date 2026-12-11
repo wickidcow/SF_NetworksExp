@@ -197,7 +197,7 @@ final class DrawerTextureReceipt {
      * representation. SQLite storage types participate in the digest.
      * Thus a commit changes neither the digest nor the approved identity set.
      */
-    private static String snapshot(Connection connection, List<DrawerTextureRowUpdate.Change> changes)
+    static String snapshot(Connection connection, List<DrawerTextureRowUpdate.Change> changes)
         throws SQLException {
         MessageDigest digest = digest();
         Map<String, DrawerTextureRowUpdate.Change> byId = new HashMap<>();

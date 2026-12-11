@@ -70,6 +70,43 @@ final class DrawerTextureTransaction {
         });
     }
 
+
+    /** SQL-only paired production building block: the exact primary-thread proof travels with its grant. */
+    static void migrateReviewed(ConnectionFactory factory, DrawerTextureCandidateReview.Reviewed reviewed)
+        throws SQLException, IOException {
+        Objects.requireNonNull(reviewed);
+        var snapshot = reviewed.snapshot();
+        Path db = snapshot.database();
+        Path directory = db.getParent();
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        Path amounts = DrawerRecoveryJournal.pathFor(directory);
+        Path templates = DrawerTemplateJournal.pathFor(directory);
+        String authorization = snapshot.authorization();
+        var changes = reviewed.changes();
+        execute(() -> DrawerDatabaseConnection.verifyOpened(factory.open(), db, snapshot::owned),
+            snapshot::owned, new Work() {
+                @Override
+                public void prepare(Connection connection) throws SQLException, IOException {
+                    snapshot.requireCurrent(connection);
+                    DrawerTextureReceipt.prepare(connection, db, receipt, amounts, templates, authorization, changes);
+                }
+
+                @Override
+                public void apply(Connection connection) throws SQLException, IOException {
+                    DrawerTextureReceipt.applyPreparedInTransaction(connection, db, receipt, amounts, templates,
+                        authorization, changes);
+                }
+
+                @Override
+                public void verifyCommitted(Connection connection) throws SQLException, IOException {
+                    if (DrawerTextureReceipt.inspect(connection, db, receipt, amounts, templates, authorization)
+                        != DrawerTextureRowUpdate.ReceiptState.ALL_AFTER) {
+                        throw new SQLException("Committed drawer texture receipt does not match persisted rows");
+                    }
+                }
+            });
+    }
+
     /**
      * No setAutoCommit(true): JDBC may commit an active transaction when that
      * mode changes. In particular, a failed rollback must never fall through

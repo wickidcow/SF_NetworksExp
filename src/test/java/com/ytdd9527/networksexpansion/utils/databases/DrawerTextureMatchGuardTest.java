@@ -51,6 +51,32 @@ class DrawerTextureMatchGuardTest {
                 Map.of(1, steel(0)), Map.of(1, steel(42)), Stack::material, (a, b) -> false));
     }
 
+    @Test void slicedReviewRetainsCollisionStateAndCannotResumeAfterFailure() throws Exception {
+        var before = Map.of(1, steel(0), 2, steel(42));
+        var review = new DrawerTextureMatchGuard.Review<>(before, Map.of(1, steel(42)), Stack::material, Stack::equals);
+        org.junit.jupiter.api.Assertions.assertFalse(review.step(1));
+        org.junit.jupiter.api.Assertions.assertFalse(review.step(1));
+        assertThrows(SQLException.class, () -> { while (!review.step(1)) { } });
+        assertThrows(SQLException.class, () -> review.step(1));
+    }
+
+    @Test void slicedReviewCompletesWithTheSameProofAndBoundsWork() throws Exception {
+        var before = Map.of(1, steel(0), 2, new Stack("iron", 42, 2), 3, new Stack("gold", 42, 1));
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var review = new DrawerTextureMatchGuard.Review<>(before, Map.of(1, steel(42)), Stack::material,
+            (a, b) -> { calls.incrementAndGet(); return a.equals(b); });
+        int steps = 0;
+        while (true) {
+            int previous = calls.get();
+            boolean done = review.step(1);
+            org.junit.jupiter.api.Assertions.assertTrue(calls.get() - previous <= 8);
+            if (done) break;
+            org.junit.jupiter.api.Assertions.assertTrue(++steps < 20);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(10, calls.get());
+        org.junit.jupiter.api.Assertions.assertTrue(review.step(1));
+    }
+
     @Test void comparisonBudgetDefersInsteadOfUnboundedStartupWork() {
         Map<Integer, Stack> before = new HashMap<>();
         for (int i = 0; i < 400; i++) before.put(i, steel(i));

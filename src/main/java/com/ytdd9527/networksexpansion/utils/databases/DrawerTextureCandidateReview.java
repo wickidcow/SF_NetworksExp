@@ -84,6 +84,126 @@ final class DrawerTextureCandidateReview {
         DrawerTextureAdmission.requireSupported(connection, amountJournal, templateJournal);
     }
 
+    /** Only published after all detached native and matcher checks complete. */
+    static final class Reviewed {
+        private final DrawerTextureReviewSnapshot snapshot;
+        private final List<DrawerTextureRowUpdate.Change> changes;
+
+        private Reviewed(DrawerTextureReviewSnapshot snapshot, List<DrawerTextureRowUpdate.Change> changes) {
+            this.snapshot = snapshot;
+            this.changes = List.copyOf(changes);
+        }
+
+        DrawerTextureReviewSnapshot snapshot() { return snapshot; }
+        List<DrawerTextureRowUpdate.Change> changes() { return changes; }
+    }
+
+    /**
+     * Primary-thread-only preparation; no JDBC or filesystem reads. The owner
+     * schedules step() once per tick and passes only Reviewed to the SQL worker.
+     * A failed or revoked review is terminal and cannot produce a proof.
+     */
+    static final class Preparation {
+        private final DrawerTextureReviewSnapshot snapshot;
+        private final DrawerTextureCoreBridge.Grant grant;
+        private final List<DrawerTextureRowUpdate.Change> changes;
+        private final Map<Integer, DrawerTextureRowUpdate.Change> selected = new HashMap<>();
+        private final Map<Integer, ItemStack> originals = new HashMap<>();
+        private final Map<Integer, ItemStack> replacements = new HashMap<>();
+        private final java.util.Iterator<Map.Entry<Integer, String>> rows;
+        private DrawerTextureMatchGuard.Review<ItemStack, org.bukkit.Material> matching;
+        private boolean failed;
+        private Reviewed result;
+        private long payloadBytes;
+
+        Preparation(DrawerTextureReviewSnapshot snapshot, DrawerTextureCoreBridge.Grant grant,
+                List<DrawerTextureRowUpdate.Change> proposed)
+            throws SQLException {
+            this.snapshot = Objects.requireNonNull(snapshot);
+            if (!snapshot.matchesGrant(grant)) throw new SQLException("Drawer proposal grant differs from snapshot");
+            this.grant = grant;
+            changes = List.copyOf(proposed);
+            if (changes.isEmpty() || changes.size() > 128) throw new SQLException("Invalid drawer texture batch");
+            for (var change : changes) {
+                int id = Integer.parseInt(change.id());
+                if (selected.put(id, change) != null || !change.before().equals(snapshot.templates().get(id))) {
+                    throw new SQLException("Duplicate or changed drawer candidate: " + id);
+                }
+                if (change.after().length() > 1024 * 1024 || !DrawerTextureReceiptPayload.canonical(change.after())) {
+                    throw new SQLException("Invalid serialized drawer candidate");
+                }
+                payloadBytes += change.after().getBytes(StandardCharsets.UTF_8).length;
+                if (payloadBytes > DrawerTextureAdmission.MAX_TEMPLATE_BYTES) {
+                    throw new SQLException("Drawer texture payload budget exhausted");
+                }
+            }
+            rows = snapshot.templates().entrySet().iterator();
+        }
+
+        Reviewed step() throws SQLException {
+            if (failed) throw new SQLException("Drawer semantic review already failed");
+            try {
+                if (!org.bukkit.Bukkit.isPrimaryThread() || !snapshot.authorized()) {
+                    throw new SQLException("Drawer semantic review requires the current primary-thread grant");
+                }
+                if (result != null) return result;
+                // Decode at most eight historical rows per tick. Native serialization is
+                // never performed on the SQL worker by this preparation path.
+                long started = System.nanoTime();
+                for (int count = 0; count < 8 && rows.hasNext()
+                    && (count == 0 || System.nanoTime() - started < 2_000_000L); count++) {
+                    var row = rows.next();
+                    String payload = row.getValue();
+                    payloadBytes += payload.getBytes(StandardCharsets.UTF_8).length;
+                    if (payloadBytes > DrawerTextureAdmission.MAX_TEMPLATE_BYTES || payload.indexOf(0) >= 0) {
+                        throw new SQLException("Drawer texture snapshot budget exhausted");
+                    }
+                    ItemStack before = DataSource.getItemStack(payload);
+                    if (before.getType().isAir() || before.getAmount() <= 0 || originals.put(row.getKey(), before) != null) {
+                        throw new SQLException("Invalid or duplicate drawer template: " + row.getKey());
+                    }
+                    var change = selected.get(row.getKey());
+                    if (change == null) continue;
+                    ItemStack after = DataSource.getItemStack(change.after());
+                    ItemStack approved = grant.prepare(before);
+                    if (approved == null || !Arrays.equals(approved.serializeAsBytes(), after.serializeAsBytes())) {
+                        throw new SQLException("Drawer candidate not approved by the current numeric grant: " + row.getKey());
+                    }
+                    if (!sameExceptFirstModel(before, after)) throw new SQLException("Non-model drawer change: " + row.getKey());
+                    ItemStack decoded = DataSource.getItemStack(DataSource.getBase64String(after));
+                    if (!Arrays.equals(after.serializeAsBytes(), decoded.serializeAsBytes())) {
+                        throw new SQLException("Drawer serializer loses candidate metadata: " + row.getKey());
+                    }
+                    replacements.put(row.getKey(), decoded);
+                }
+                if (rows.hasNext()) return null;
+                if (matching == null) {
+                    if (!replacements.keySet().equals(selected.keySet())) throw new SQLException("Missing drawer candidate row");
+                    matching = new DrawerTextureMatchGuard.Review<>(originals, replacements, ItemStack::getType,
+                        (stored, query) -> StackUtils.itemsMatch(stored, ItemStackWrapper.wrap(query)));
+                }
+                // At most 64 indexing/self/peer operations, up to 512 matcher calls.
+                boolean matched = false;
+                for (int count = 0; count < 64 && System.nanoTime() - started < 2_000_000L; count++) {
+                    if (matching.step(1)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) return null;
+                if (!snapshot.authorized()) throw new SQLException("Drawer semantic review grant expired");
+                result = new Reviewed(snapshot, changes);
+                return result;
+            } catch (IOException | ClassNotFoundException | RuntimeException | LinkageError failure) {
+                failed = true;
+                throw new SQLException("Drawer texture semantic proof unavailable", failure);
+            } catch (SQLException failure) {
+                failed = true;
+                throw failure;
+            }
+        }
+    }
+
     static boolean sameExceptFirstModel(ItemStack before, ItemStack after) {
         if (before.getType() != after.getType() || before.getAmount() != after.getAmount()
                 || !before.hasItemMeta() || !after.hasItemMeta()) return false;
