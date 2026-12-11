@@ -641,6 +641,80 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void indexedStockCannotAdmitTriggerThatChangesAnotherBalance() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored VALUES ('7','1','11'),('8','2','91')");
+        sql("CREATE TRIGGER alter_stock AFTER UPDATE ON ItemStored BEGIN UPDATE ItemStored "
+            + "SET Amount='99' WHERE ContainerID='8'; END");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("stock triggers are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void indexedStockCannotAdmitCascadeIntoForeignOwner() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored VALUES ('7','1','11'),('8','2','91')");
+        sql("CREATE UNIQUE INDEX unique_container ON ItemStored(ContainerID)");
+        sql("CREATE TABLE ForeignOwner (ContainerID CHAR(8) REFERENCES ItemStored(ContainerID) ON DELETE CASCADE)");
+        sql("INSERT INTO ForeignOwner VALUES ('7')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("stock foreign references are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ContainerID FROM ForeignOwner")) {
+            assertTrue(rows.next());
+            assertEquals("7", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void indexedStockCannotAdmitUnknownCustodyColumn() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored VALUES ('7','1','11')");
+        sql("ALTER TABLE ItemStored ADD COLUMN Custody TEXT DEFAULT 'keep'");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Unsupported legacy Networks stock table"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT Custody FROM ItemStored")) {
+            assertTrue(rows.next());
+            assertEquals("keep", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void indexedStockAllowsUnrelatedSchemaAndPreservesStock() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored VALUES ('7','1','11'),('8','2','91')");
+        sql("CREATE TABLE Other (Sentinel TEXT)");
+        sql("CREATE TRIGGER other_insert AFTER INSERT ON Other BEGIN SELECT 1; END");
+        sql("INSERT INTO Other VALUES ('preserve')");
+        List<String> before = legacyStockRows();
+        openRuntime();
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT Sentinel FROM Other")) {
+            assertTrue(rows.next());
+            assertEquals("preserve", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
     void namedNonuniqueStockIndexCannotAdmitDuplicateBalances() throws Exception {
         prepareLegacyStockFold("('7','1','11'),('7','1','29')");
         sql("CREATE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID,ItemID)");

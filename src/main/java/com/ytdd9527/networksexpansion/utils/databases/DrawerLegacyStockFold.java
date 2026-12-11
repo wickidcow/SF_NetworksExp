@@ -8,8 +8,8 @@ import java.util.Locale;
 final class DrawerLegacyStockFold {
     private DrawerLegacyStockFold() { }
 
-    static void fold(Connection connection) throws SQLException {
-        if (connection.getAutoCommit()) throw new SQLException("Legacy Networks stock fold requires a transaction");
+    static void requireKnownSchema(Connection connection) throws SQLException {
+        if (connection.getAutoCommit()) throw new SQLException("Networks stock schema admission requires a transaction");
         try (var sql = connection.createStatement()) {
             try (var rows = sql.executeQuery("SELECT type, sql FROM main.sqlite_master WHERE name = 'ItemStored' COLLATE NOCASE")) {
                 if (!rows.next() || !"table".equals(rows.getString(1))
@@ -28,6 +28,12 @@ final class DrawerLegacyStockFold {
                 + " WHERE m.type = 'table' AND f.[table] = 'ItemStored' COLLATE NOCASE LIMIT 1")) {
                 if (rows.next()) throw new SQLException("Legacy Networks stock foreign references are unsupported; original rows retained");
             }
+        }
+    }
+
+    static void fold(Connection connection) throws SQLException {
+        requireKnownSchema(connection);
+        try (var sql = connection.createStatement()) {
             // This is a fresh runtime connection. An unexpected temporary table is a conflict,
             // not a license to drop another owner's data. All stock operations target main.
             sql.execute("CREATE TEMP TABLE Networks_ItemStored_Merged AS "

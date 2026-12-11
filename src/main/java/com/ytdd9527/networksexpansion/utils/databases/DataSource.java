@@ -572,6 +572,10 @@ public final class DataSource implements AutoCloseable {
                 // Merge them transactionally before adding the uniqueness guarantee.
                 // SQLite SUM can exceed the runtime int range.
                 DrawerLegacyStockFold.fold(connection);
+            } else {
+                // A correct unique index cannot prevent triggers or cascades from
+                // changing another owner's stock during ordinary writes.
+                DrawerLegacyStockFold.requireKnownSchema(connection);
             }
 
             statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS main." + DataTables.ITEM_STORED_UNIQUE_INDEX
