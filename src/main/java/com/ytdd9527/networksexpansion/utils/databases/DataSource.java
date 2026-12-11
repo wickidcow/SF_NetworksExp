@@ -567,7 +567,7 @@ public final class DataSource implements AutoCloseable {
                 }
             }
 
-            if (!hasIndex(DataTables.ITEM_STORED_UNIQUE_INDEX)) {
+            if (!DrawerStockIndexGuard.exists(connection)) {
                 // Older Networks builds could write duplicate rows for one container/item pair.
                 // Merge them transactionally before adding the uniqueness guarantee.
                 // SQLite SUM can exceed the runtime int range.
@@ -591,6 +591,9 @@ public final class DataSource implements AutoCloseable {
 
             statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS " + DataTables.ITEM_STORED_UNIQUE_INDEX
                 + " ON " + DataTables.ITEM_STORED + " (ContainerID, ItemID);");
+            if (!DrawerStockIndexGuard.exists(connection)) {
+                throw new SQLException("Missing Networks stock uniqueness index after creation");
+            }
             statement.execute("CREATE INDEX IF NOT EXISTS " + DataTables.CONTAINER_LOCATION_INDEX
                 + " ON " + DataTables.CONTAINER + " (IsPlaced, LastLocation);");
             connection.commit();
@@ -607,16 +610,6 @@ public final class DataSource implements AutoCloseable {
         return column + " IS NULL OR typeof(" + column + ") <> 'text' OR "
             + column + " COLLATE BINARY <> CAST(CAST(" + column + " AS INTEGER) AS TEXT) OR CAST("
             + column + " AS INTEGER) NOT BETWEEN 0 AND 2147483647";
-    }
-
-    private boolean hasIndex(@NotNull String indexName) throws SQLException {
-        String sql = "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ? LIMIT 1;";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, indexName);
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next();
-            }
-        }
     }
 
     private void replayTemplateJournal() throws SQLException {

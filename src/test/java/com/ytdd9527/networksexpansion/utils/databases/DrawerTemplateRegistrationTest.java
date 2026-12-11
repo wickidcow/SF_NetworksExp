@@ -571,6 +571,59 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void namedNonuniqueStockIndexCannotAdmitDuplicateBalances() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID,ItemID)");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks stock uniqueness index"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void namedPartialStockIndexCannotAdmitDuplicateBalances() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID,ItemID) WHERE Amount='99'");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks stock uniqueness index"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void namedStockIndexOnForeignTableIsNotAStockConstraint() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE TABLE ForeignStock (ContainerID CHAR(8), ItemID CHAR(8))");
+        sql("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ForeignStock(ContainerID,ItemID)");
+        sql("INSERT INTO ForeignStock VALUES ('3','5')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks stock uniqueness index"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ContainerID,ItemID FROM ForeignStock")) {
+            assertTrue(rows.next());
+            assertEquals("3", rows.getString(1));
+            assertEquals("5", rows.getString(2));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void namedUniqueIndexOnWrongStockColumnsIsRejected() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID,Amount)");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks stock uniqueness index"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
     void indexedStockRejectsMalformedAmountsWithoutRewritingRows() throws Exception {
         assertTrue(queue.shutdown(5_000));
         source.close();
