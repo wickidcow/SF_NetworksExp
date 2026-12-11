@@ -649,6 +649,65 @@ class DrawerTemplateRegistrationTest {
         assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
     }
 
+    @Test
+    void duplicatePlacedLocationsDoNotSelectAnArbitraryOwnerOrPublishStock() throws Exception {
+        int known = source.getItemId(token("known", 1));
+        assertTrue(queue.awaitDrained(5_000));
+        Location location = new Location(MockBukkit.getMock().addSimpleWorld("duplicate-drawer"), 3, 64, -7);
+        String key = DataStorage.formatLocation(location);
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,1,'" + key + "'),"
+            + "('8','00000000-0000-0000-0000-000000000002',12,1,'" + key + "')");
+        sql("INSERT INTO ItemStored VALUES ('7','" + known + "','13'),('8','" + known + "','29')");
+        List<String> before = legacyStockRows();
+        assertThrows(IllegalStateException.class, () -> source.getIdFromLocation(location));
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(8));
+        assertEquals(before, legacyStockRows());
+        // Only the fixture operator resolves the ambiguity; the read path never writes.
+        sql("UPDATE Container SET IsPlaced=0 WHERE ContainerID='8'");
+        assertEquals(7, source.getIdFromLocation(location));
+        try (var slimefun = mockStatic(SlimefunItem.class)) {
+            StorageUnitData first = source.getStorageData(7);
+            assertNotNull(first);
+            assertEquals(13, first.getStoredItemsMap().get(known).getAmount());
+            assertEquals(UUID.fromString("00000000-0000-0000-0000-000000000001"), first.getOwner().getUniqueId());
+            StorageUnitData second = source.getStorageData(8);
+            assertNotNull(second);
+            assertEquals(29, second.getStoredItemsMap().get(known).getAmount());
+        }
+        assertEquals(before, legacyStockRows());
+    }
+
+    @Test
+    void invalidDrawerHeaderIsNotCoercedToAnotherTierOrOwner() throws Exception {
+        String owner = "00000000-0000-0000-0000-000000000001";
+        sql("INSERT INTO Container VALUES ('7','" + owner + "',0,0,'')");
+        for (String change : List.of("SizeType=-1", "SizeType=13", "SizeType=2147483648",
+            "SizeType=1.5", "SizeType='invalid'", "IsPlaced=2", "IsPlaced=-1",
+            "IsPlaced=0.5", "PlayerUUID='0-0-0-0-1'", "PlayerUUID='invalid'")) {
+            sql("UPDATE Container SET SizeType=0, IsPlaced=0, PlayerUUID='" + owner + "' WHERE ContainerID='7'");
+            sql("UPDATE Container SET " + change + " WHERE ContainerID='7'");
+            assertThrows(IllegalStateException.class, () -> source.getStorageData(7), change);
+        }
+        sql("UPDATE Container SET SizeType=12, IsPlaced=0, PlayerUUID='" + owner + "' WHERE ContainerID='7'");
+        StorageUnitData valid = source.getStorageData(7);
+        assertNotNull(valid);
+        assertEquals(StorageUnitType.END_GAME_MAX, valid.getSizeType());
+        assertEquals(UUID.fromString(owner), valid.getOwner().getUniqueId());
+    }
+
+    @Test
+    void placedDrawerWithUnavailableWorldDoesNotPublishEmptyLocation() throws Exception {
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,1,"
+            + "'00000000-0000-0000-0000-000000000099;3;64;-7')");
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        DataStorage.requestStorageData(7);
+        assertTrue(queue.awaitDrained(5_000));
+        assertFalse(DataStorage.isContainerLoaded(7));
+        assertTrue(DataStorage.getCachedStorageData(7).isEmpty());
+        assertEquals(0, DataStorage.getLoadingContainerCount());
+    }
+
     private void prepareLegacyStockFold(String values) throws Exception {
         assertTrue(queue.shutdown(5_000));
         source.close();

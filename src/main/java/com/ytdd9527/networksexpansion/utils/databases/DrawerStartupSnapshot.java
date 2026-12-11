@@ -5,6 +5,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /** Read complete persisted identities before publishing a drawer cache. */
 final class DrawerStartupSnapshot {
@@ -51,6 +52,59 @@ final class DrawerStartupSnapshot {
             }
         }
         return snapshot;
+    }
+
+    record ContainerHeader(int id, String owner, int tier, boolean placed, String location) { }
+
+    static ContainerHeader container(Connection connection, int id, int tierCount) throws SQLException {
+        String sql = "SELECT ContainerID, PlayerUUID, SizeType, IsPlaced, LastLocation,"
+            + " typeof(ContainerID), typeof(PlayerUUID), typeof(SizeType), typeof(IsPlaced), typeof(LastLocation)"
+            + " FROM main.Container WHERE ContainerID = ?";
+        try (var statement = connection.prepareStatement(sql)) {
+            statement.setInt(1, id);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) return null;
+                if (!"text".equals(rows.getString(6)) || !"text".equals(rows.getString(7))
+                    || !"integer".equals(rows.getString(8)) || !"integer".equals(rows.getString(9))
+                    || !"text".equals(rows.getString(10))) {
+                    throw new SQLException("Invalid Networks drawer header encoding: " + id);
+                }
+                int actualId = canonicalId(rows.getString(1));
+                String owner = rows.getString(2);
+                try {
+                    if (owner == null || !UUID.fromString(owner).toString().equalsIgnoreCase(owner)) {
+                        throw new IllegalArgumentException("Noncanonical UUID");
+                    }
+                } catch (IllegalArgumentException failure) {
+                    throw new SQLException("Invalid Networks drawer owner: " + id, failure);
+                }
+                int tier = canonicalId(rows.getString(3));
+                int placed = canonicalId(rows.getString(4));
+                String location = rows.getString(5);
+                if (actualId != id || tier >= tierCount || placed > 1 || location == null || rows.next()) {
+                    throw new SQLException("Invalid or ambiguous Networks drawer header: " + id);
+                }
+                return new ContainerHeader(actualId, owner, tier, placed == 1, location);
+            }
+        }
+    }
+
+    static int locationId(Connection connection, String location) throws SQLException {
+        try (var statement = connection.prepareStatement(
+            "SELECT ContainerID, typeof(ContainerID) FROM main.Container WHERE IsPlaced = 1 AND LastLocation = ?")) {
+            statement.setString(1, location);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) return -1;
+                if (!"text".equals(rows.getString(2))) {
+                    throw new SQLException("Invalid Networks drawer location identity");
+                }
+                int id = canonicalId(rows.getString(1));
+                if (rows.next()) {
+                    throw new SQLException("Multiple placed Networks drawers at one location; original rows retained");
+                }
+                return id;
+            }
+        }
     }
 
     static Map<Integer, Integer> stock(Connection connection, int containerId, Map<Integer, ?> templates)

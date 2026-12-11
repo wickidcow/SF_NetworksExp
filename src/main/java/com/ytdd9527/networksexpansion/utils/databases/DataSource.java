@@ -125,25 +125,22 @@ public final class DataSource implements AutoCloseable {
 
     @Nullable
     StorageUnitData getStorageData(int id) {
-        String sql = "SELECT * FROM " + DataTables.CONTAINER + " WHERE ContainerID = ?;";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setInt(1, id);
-            try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) {
-                    return null;
-                }
-
-                Location location = parseLocation(result.getString("LastLocation"));
-                StorageUnitType[] types = StorageUnitType.values();
-                int ordinal = Math.floorMod(result.getInt("SizeType"), types.length);
-                return new StorageUnitData(
-                    DrawerStartupSnapshot.canonicalId(result.getString("ContainerID")),
-                    result.getString("PlayerUUID"),
-                    types[ordinal],
-                    result.getBoolean("IsPlaced"),
-                    location,
-                    loadStoredItems(id));
+        try {
+            StorageUnitType[] types = StorageUnitType.values();
+            DrawerStartupSnapshot.ContainerHeader header = DrawerStartupSnapshot.container(connection, id, types.length);
+            if (header == null) {
+                return null;
             }
+            Location location = parseLocation(header.location());
+            // A placed drawer with an unavailable world, malformed location or another
+            // claimant is not safe to publish. Keep the original row for a later retry.
+            if (header.placed() && (location == null
+                || !DataStorage.formatLocation(location).equals(header.location())
+                || DrawerStartupSnapshot.locationId(connection, header.location()) != id)) {
+                throw new SQLException("Unresolved or ambiguous placed Networks drawer: " + id);
+            }
+            return new StorageUnitData(
+                header.id(), header.owner(), types[header.tier()], header.placed(), location, loadStoredItems(id));
         } catch (SQLException exception) {
             throw new IllegalStateException("Could not load complete Networks drawer: " + id, exception);
         }
@@ -425,13 +422,8 @@ public final class DataSource implements AutoCloseable {
     }
 
     int getIdFromLocation(@NotNull Location location) {
-        String sql = "SELECT ContainerID FROM " + DataTables.CONTAINER
-            + " WHERE IsPlaced = 1 AND LastLocation = ?;";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, DataStorage.formatLocation(location));
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next() ? DrawerStartupSnapshot.canonicalId(result.getString(1)) : -1;
-            }
+        try {
+            return DrawerStartupSnapshot.locationId(connection, DataStorage.formatLocation(location));
         } catch (SQLException exception) {
             throw new IllegalStateException("Could not resolve Networks drawer location", exception);
         }
