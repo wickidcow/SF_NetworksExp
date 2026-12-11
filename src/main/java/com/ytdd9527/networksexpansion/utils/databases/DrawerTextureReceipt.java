@@ -6,7 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
@@ -179,10 +178,7 @@ final class DrawerTextureReceipt {
         throws SQLException, IOException {
         Path path = database.toAbsolutePath().normalize();
         requireOrdinaryAncestors(path);
-        var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attrs.isRegularFile() || attrs.fileKey() == null) {
-            throw new IOException("Stable drawer database file identity unavailable");
-        }
+        var binding = DrawerDatabasePath.capture(path);
         String actual = null;
         try (var statement = connection.createStatement(); var result = statement.executeQuery("PRAGMA database_list")) {
             while (result.next()) {
@@ -192,7 +188,7 @@ final class DrawerTextureReceipt {
         if (actual == null || actual.isBlank() || !Path.of(actual).toAbsolutePath().normalize().equals(path)) {
             throw new IOException("Drawer connection does not own the expected database");
         }
-        return new DatabaseIdentity(path.toString(), attrs.fileKey().toString());
+        return new DatabaseIdentity(path.toString(), binding.fileKey().toString());
     }
 
     /**

@@ -29,14 +29,19 @@ final class DrawerTextureTransaction {
     private DrawerTextureTransaction() { }
 
     /** Bind the actual semantic review and receipt to the isolated transaction. */
-    static void migrate(ConnectionFactory factory, BooleanSupplier stillAuthorizedAndOwned,
+    static void migrate(ConnectionFactory factory, DrawerDatabaseLease lease, BooleanSupplier authorized,
                         Path database, String authorization,
                         List<DrawerTextureRowUpdate.Change> proposed) throws SQLException, IOException {
         Path db = database.toAbsolutePath().normalize();
         if (db.getParent() == null || !"CargoStorageUnits.db".equals(db.getFileName().toString())) {
             throw new IOException("Unexpected drawer database path");
         }
+        Objects.requireNonNull(lease);
+        Objects.requireNonNull(authorized);
         Path directory = db.getParent();
+        DrawerDatabasePath binding = DrawerDatabasePath.capture(db);
+        BooleanSupplier stillAuthorizedAndOwned = () ->
+            authorized.getAsBoolean() && lease.owns(directory) && binding.isCurrent();
         Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
         Path amounts = DrawerRecoveryJournal.pathFor(directory);
         Path templates = DrawerTemplateJournal.pathFor(directory);

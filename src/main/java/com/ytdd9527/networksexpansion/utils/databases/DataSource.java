@@ -494,6 +494,11 @@ public final class DataSource implements AutoCloseable {
         // Refuse before backup, schema changes, journal replay or cache publication.
         DrawerTextureStartupGuard.requireClear(dataPath);
         databaseFile = dataPath.resolve("CargoStorageUnits.db");
+        try {
+            DrawerDatabasePath.requireStartup(dataPath.toRealPath().resolve("CargoStorageUnits.db"));
+        } catch (IOException exception) {
+            throw new SQLException("Unsafe Networks drawer database or sidecar path", exception);
+        }
         recoveryJournalFile = DrawerRecoveryJournal.pathFor(dataPath);
         templateJournalFile = DrawerTemplateJournal.pathFor(dataPath);
         if (Networks.getInstance().getConfig().getBoolean("database.startup-backups.enabled", true)) {

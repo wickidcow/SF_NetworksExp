@@ -35,7 +35,9 @@ final class DrawerTextureReceiptRecovery {
         if (db.getParent() == null || !"CargoStorageUnits.db".equals(db.getFileName().toString())) {
             throw new IOException("Unexpected drawer database path");
         }
-        BooleanSupplier owned = () -> lease.owns(db.getParent()) && authorized.getAsBoolean();
+        DrawerDatabasePath binding = DrawerDatabasePath.capture(db);
+        BooleanSupplier owned = () ->
+            authorized.getAsBoolean() && lease.owns(db.getParent()) && binding.isCurrent();
         Path receipt = db.resolveSibling(DrawerTextureReceipt.FILE_NAME);
         requireOwner(owned);
         byte[] evidence = read(receipt);
