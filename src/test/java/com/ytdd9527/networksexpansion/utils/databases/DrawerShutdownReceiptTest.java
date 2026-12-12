@@ -233,6 +233,99 @@ class DrawerShutdownReceiptTest {
     }
 
     @Test
+    void failedStartupReplayCannotAdmitGameplayAndRetainsReceipt() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7, 4, -1)));
+        Map<DrawerRecoveryJournal.Key, Integer> before = DrawerRecoveryJournal.read(journal);
+        sql("CREATE TRIGGER reject_startup_replay BEFORE UPDATE ON ItemStored "
+            + "WHEN NEW.ItemID = '3' BEGIN SELECT RAISE(ABORT, 'startup-replay-failure'); END;");
+        DataStorage.replayRecoveryJournal();
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals("recovery-failed", DataStorage.getLastSaveStatus());
+        assertEquals(Map.of("7:3", 10, "7:4", 9), rows());
+        assertEquals(before, DrawerRecoveryJournal.read(journal));
+        sql("DROP TRIGGER reject_startup_replay;");
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 7), rows());
+    }
+
+    @Test
+    void startupAdmissionRefusesQueueRejection() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        assertTrue(queue.shutdown(5_000));
+        DataStorage.replayRecoveryJournal();
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals(Map.of("7:3", 10), rows());
+        assertEquals(Map.of(new DrawerRecoveryJournal.Key(7, 3), 7), DrawerRecoveryJournal.read(journal));
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 7), rows());
+    }
+
+    @Test
+    void startupAdmissionRefusesUnfinishedRecovery() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        try (PausedWorker paused = pauseWorker()) {
+            DataStorage.replayRecoveryJournal();
+            assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(0));
+            assertEquals(Map.of("7:3", 10), rows());
+            assertEquals(Map.of(new DrawerRecoveryJournal.Key(7, 3), 7), DrawerRecoveryJournal.read(journal));
+            paused.release.countDown();
+            DataStorage.requireStartupRecoveryComplete(5_000);
+        }
+        assertEquals(Map.of("7:3", 7), rows());
+        assertFalse(Files.exists(journal));
+    }
+
+    @Test
+    void disabledRecoveryWithExistingReceiptRefusesDatabaseStartup() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        byte[] original = Files.readAllBytes(journal);
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        config.set("database.recovery-journal", false);
+        assertThrows(java.sql.SQLException.class, DataSource::new);
+        assertArrayEquals(original, Files.readAllBytes(journal));
+        assertEquals(Map.of("7:3", 10), rows());
+        config.set("database.recovery-journal", true);
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 7), rows());
+    }
+
+    @Test
+    void ambiguousTemporaryReceiptRefusesDatabaseStartupWithoutDeletingEitherFile() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        Path temporary = journal.resolveSibling(journal.getFileName() + ".tmp");
+        Files.writeString(temporary, "ambiguous newer intent");
+        byte[] original = Files.readAllBytes(journal);
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        assertThrows(java.sql.SQLException.class, DataSource::new);
+        assertArrayEquals(original, Files.readAllBytes(journal));
+        assertEquals("ambiguous newer intent", Files.readString(temporary));
+        assertEquals(Map.of("7:3", 10), rows());
+    }
+
+    @Test
+    void productionStartupGatesItemRegistrationAndAutosaveOnRecovery() throws Exception {
+        String code = Files.readString(Path.of("src/main/java/io/github/sefiraat/networks/Networks.java"));
+        int replay = code.indexOf("DataStorage.replayRecoveryJournal();");
+        int gate = code.indexOf("DataStorage.requireStartupRecoveryComplete(15_000L);", replay);
+        int autosave = code.indexOf("startAutoSave();", gate);
+        int registration = code.indexOf("SetupUtil.setupAll();", gate);
+        assertTrue(replay >= 0 && gate > replay && autosave > gate && registration > gate);
+    }
+
+    @Test
     void completedSaveCannotBeCheckpointedAgain() throws Exception {
         DataStorage.setStoredAmount(7, 3, 7);
         DataStorage.saveAmountChange();
@@ -370,7 +463,7 @@ class DrawerShutdownReceiptTest {
         DataStorage.clearRuntimeCache();
         openRuntime();
         DataStorage.replayRecoveryJournal();
-        assertTrue(queue.awaitDrained(5_000));
+        DataStorage.requireStartupRecoveryComplete(5_000);
         assertFalse(DataStorage.isSaveInFlight());
         assertFalse(Files.exists(source.getRecoveryJournalFile()), "Successful replay removes committed entries");
         Map<String, Integer> firstReplay = rows();

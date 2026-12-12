@@ -151,7 +151,9 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 startupStage = "opening CargoStorageUnits.db";
                 getLogger().info(getLocalizationService().getString("messages.startup.connecting-database"));
                 dataSource = new DataSource();
+                startupStage = "verifying ordered drawer amount recovery";
                 DataStorage.replayRecoveryJournal();
+                DataStorage.requireStartupRecoveryComplete(15_000L);
                 startAutoSave();
             } else {
                 getLogger().info(

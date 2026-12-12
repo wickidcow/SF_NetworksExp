@@ -199,6 +199,22 @@ public final class DataStorage {
     }
 
     /**
+     * Startup only: do not register gameplay until queued recovery and its receipt cleanup finish.
+     * The SQLite work remains on the ordered database worker; normal runtime saves do not wait here.
+     */
+    public static void requireStartupRecoveryComplete(long timeoutMillis) {
+        if (!recoveryJournalEnabled()) {
+            // DataSource.connect refuses pending receipts with recovery explicitly disabled.
+            return;
+        }
+        QueryQueue queue = Objects.requireNonNull(Networks.getQueryQueue(), "Networks drawer startup queue");
+        boolean drained = queue.awaitDrained(timeoutMillis);
+        QueryQueue.QueueSnapshot state = queue.snapshot();
+        DrawerAmountStartupGate.requireReplayComplete(drained, state.workerRunning(), state.accepting(),
+            SAVE_IN_FLIGHT.get(), state.failed(), state.rejected(), state.cancelled(), lastSaveStatus);
+    }
+
+    /**
      * Persists detached save receipts and newer runtime amounts to the existing recovery journal.
      * Called before shutdown and again after the database worker has actually stopped. Values
      * remain in memory; this checkpoint is not an assertion of forced-crash atomicity.

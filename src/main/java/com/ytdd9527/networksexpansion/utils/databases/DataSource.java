@@ -492,6 +492,15 @@ public final class DataSource implements AutoCloseable {
         }
         recoveryJournalFile = DrawerRecoveryJournal.pathFor(dataPath);
         templateJournalFile = DrawerTemplateJournal.pathFor(dataPath);
+        try {
+            DrawerAmountStartupGate.requireSafePaths(recoveryJournalFile);
+            if (!Networks.getInstance().getConfig().getBoolean("database.recovery-journal", true)
+                && !DrawerRecoveryJournal.read(recoveryJournalFile).isEmpty()) {
+                throw new IOException("Pending Networks drawer amounts require database.recovery-journal to be enabled");
+            }
+        } catch (IOException exception) {
+            throw new SQLException("Unsafe Networks drawer amount recovery startup; preserve the original receipts", exception);
+        }
         if (Networks.getInstance().getConfig().getBoolean("database.startup-backups.enabled", true)) {
             int retained = Math.max(1,
                 Networks.getInstance().getConfig().getInt("database.startup-backups.retained", 5));
