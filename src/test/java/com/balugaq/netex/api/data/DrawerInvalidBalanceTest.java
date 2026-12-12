@@ -12,6 +12,7 @@ import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.network.stackcaches.ItemRequest;
 import io.github.sefiraat.networks.managers.SupportedPluginManager;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -275,6 +276,159 @@ class DrawerInvalidBalanceTest {
         } finally {
             if (prior == null) storage.remove(location, drawer);
             else storage.replace(location, drawer, prior);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void activeOrUnverifiedReceiptPreservesPhysicalDrawerAndMode(boolean ambiguous) throws Exception {
+        StorageUnitData drawer = drawer(16);
+        ItemContainer stored = drawer.getStoredItemsMap().get(3);
+        var storage = NetworksDrawer.getAllStorageData();
+        var prior = storage.put(location, drawer);
+        NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
+        Block block = mock(Block.class);
+        when(block.getLocation()).thenReturn(location);
+        BlockBreakEvent activeBreak = mock(BlockBreakEvent.class);
+        when(activeBreak.getBlock()).thenReturn(block);
+        BlockMenu menu = mock(BlockMenu.class);
+        var switchLock = NetworksDrawer.class.getDeclaredMethod("switchLock", BlockMenu.class, Location.class);
+        var switchVoid = NetworksDrawer.class.getDeclaredMethod("switchVoidExcess", BlockMenu.class, Location.class);
+        var switchQuick = NetworksDrawer.class.getDeclaredMethod("switchQuickTransferMode", BlockMenu.class, Location.class);
+        var tick = NetworksDrawer.class.getDeclaredMethod("onTick", Block.class);
+        switchLock.setAccessible(true);
+        switchVoid.setAccessible(true);
+        switchQuick.setAccessible(true);
+        tick.setAccessible(true);
+
+        try (var menus = mockStatic(StorageCacheUtils.class)) {
+            menus.when(() -> StorageCacheUtils.getMenu(location)).thenReturn(menu);
+            StorageUnitData.DestinationCredit credit = (offered, unchanged) -> {
+                assertTrue(drawer.hasPendingOrUnverifiedTransfer());
+                machine.onBreak(activeBreak);
+                verify(activeBreak).setCancelled(true);
+                assertSame(drawer, storage.get(location));
+                assertSame(stored, drawer.getStoredItemsMap().get(3));
+                assertTrue(drawer.isPlaced());
+                assertEquals(16, stored.getAmount());
+                if (ambiguous) throw new IllegalStateException("Uncertain destination receipt");
+                return 3;
+            };
+            if (ambiguous) {
+                assertThrows(IllegalStateException.class,
+                    () -> drawer.withdrawToVerifiedDestination(location, stored, 3, false, credit));
+                assertTrue(drawer.hasUnverifiedSourceTransfer());
+                BlockBreakEvent retry = mock(BlockBreakEvent.class);
+                when(retry.getBlock()).thenReturn(block);
+                machine.onBreak(retry);
+                verify(retry).setCancelled(true);
+                tick.invoke(machine, block);
+                switchLock.invoke(machine, menu, location);
+                switchVoid.invoke(machine, menu, location);
+                switchQuick.invoke(null, menu, location);
+                assertSame(drawer, storage.get(location));
+                assertSame(stored, drawer.getStoredItemsMap().get(3));
+                assertEquals(16, stored.getAmount());
+                assertTrue(drawer.isPlaced());
+                verifyNoInteractions(menu);
+                menus.verify(() -> StorageCacheUtils.getMenu(location), times(3));
+                menus.verifyNoMoreInteractions();
+                persistence.verifyNoInteractions();
+            } else {
+                assertEquals(3, drawer.withdrawToVerifiedDestination(location, stored, 3, false, credit));
+                assertFalse(drawer.hasPendingOrUnverifiedTransfer());
+                assertEquals(13, stored.getAmount());
+                persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 13));
+                persistence.verifyNoMoreInteractions();
+                menus.verifyNoInteractions();
+            }
+            verify(block, times(ambiguous ? 3 : 1)).getLocation();
+            verifyNoMoreInteractions(block);
+        } finally {
+            if (prior == null) storage.remove(location, drawer);
+            else storage.replace(location, drawer, prior);
+        }
+    }
+
+    @Test
+    void quarantinedHydrationAndModeChangesDoNotAccessStorageOrMenu() throws Exception {
+        DataSource source = mock(DataSource.class);
+        networks.when(Networks::getDataSource).thenReturn(source);
+        when(source.isQuarantined()).thenReturn(true);
+        NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
+        BlockMenu menu = mock(BlockMenu.class);
+
+        try (var menus = mockStatic(StorageCacheUtils.class)) {
+            NetworksDrawer.requestData(location, 7);
+            for (String name : List.of("switchLock", "switchVoidExcess", "switchQuickTransferMode")) {
+                var method = NetworksDrawer.class.getDeclaredMethod(name, BlockMenu.class, Location.class);
+                method.setAccessible(true);
+                method.invoke(name.equals("switchQuickTransferMode") ? null : machine, menu, location);
+            }
+            verifyNoInteractions(menu);
+            menus.verifyNoInteractions();
+            persistence.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    void modeAdmissionAllowsCurrentHydratedMenuButRejectsStaleOrUnhydratedOwner() throws Exception {
+        StorageUnitData drawer = drawer(16);
+        var storage = NetworksDrawer.getAllStorageData();
+        var prior = storage.put(location, drawer);
+        BlockMenu current = mock(BlockMenu.class);
+        BlockMenu stale = mock(BlockMenu.class);
+        var admission = NetworksDrawer.class.getDeclaredMethod("canChangeDrawerMode", BlockMenu.class, Location.class);
+        admission.setAccessible(true);
+
+        try (var menus = mockStatic(StorageCacheUtils.class)) {
+            menus.when(() -> StorageCacheUtils.getMenu(location)).thenReturn(current);
+            assertEquals(true, admission.invoke(null, current, location));
+            assertEquals(false, admission.invoke(null, stale, location));
+            storage.remove(location, drawer);
+            assertEquals(false, admission.invoke(null, current, location));
+            persistence.verifyNoInteractions();
+            verifyNoInteractions(current, stale);
+        } finally {
+            if (prior == null) storage.remove(location, drawer);
+            else storage.put(location, prior);
+        }
+    }
+
+    @Test
+    void unverifiedGlobalCacheOwnerPreventsBreakWhenLocationCacheIsMissing() {
+        StorageUnitData drawer = drawer(16);
+        ItemContainer stored = drawer.getStoredItemsMap().get(3);
+        assertThrows(IllegalStateException.class, () ->
+            drawer.withdrawToVerifiedDestination(location, stored, 3, false, (offered, unchanged) -> {
+                throw new IllegalStateException("Uncertain destination receipt");
+            }));
+        var storage = NetworksDrawer.getAllStorageData();
+        var prior = storage.remove(location);
+        NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
+        Block block = mock(Block.class);
+        BlockBreakEvent event = mock(BlockBreakEvent.class);
+        when(block.getLocation()).thenReturn(location);
+        when(event.getBlock()).thenReturn(block);
+        persistence.when(() -> DataStorage.getCachedStorageData(7)).thenReturn(java.util.Optional.of(drawer));
+
+        try (var menus = mockStatic(StorageCacheUtils.class)) {
+            menus.when(() -> StorageCacheUtils.getData(location, "containerId")).thenReturn("7");
+            machine.onBreak(event);
+            verify(event).setCancelled(true);
+            verify(block).getLocation();
+            verifyNoMoreInteractions(block);
+            menus.verify(() -> StorageCacheUtils.getData(location, "containerId"));
+            menus.verifyNoMoreInteractions();
+            persistence.verify(() -> DataStorage.getCachedStorageData(7));
+            persistence.verifyNoMoreInteractions();
+            assertNull(storage.get(location));
+            assertTrue(drawer.isPlaced());
+            assertTrue(drawer.hasUnverifiedSourceTransfer());
+            assertEquals(16, stored.getAmount());
+            assertSame(stored, drawer.getStoredItemsMap().get(3));
+        } finally {
+            if (prior != null) storage.put(location, prior);
         }
     }
 

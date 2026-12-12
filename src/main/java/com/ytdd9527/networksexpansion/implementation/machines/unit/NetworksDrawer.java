@@ -551,7 +551,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     public static void requestData(@NotNull Location l, int id) {
-        if (id == -1) return;
+        if (DataSource.isGameplayQuarantined() || id == -1) return;
         if (DataStorage.isContainerLoaded(id)) {
             DataStorage.getCachedStorageData(id).ifPresent(data -> storages.put(l, data));
         } else {
@@ -639,7 +639,16 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
         }
     }
 
+    private static boolean canChangeDrawerMode(@NotNull BlockMenu menu, @NotNull Location location) {
+        if (DataSource.isGameplayQuarantined() || StorageCacheUtils.getMenu(location) != menu) {
+            return false;
+        }
+        StorageUnitData data = storages.get(location);
+        return data != null && !data.hasPendingOrUnverifiedTransfer();
+    }
+
     private static void switchQuickTransferMode(@NotNull BlockMenu blockMenu, @NotNull Location location) {
+        if (!canChangeDrawerMode(blockMenu, location)) return;
         QuickTransferMode mode = quickTransferModes.get(location);
         if (mode == null || mode == QuickTransferMode.TO_QUANTUM) {
             mode = QuickTransferMode.FROM_QUANTUM;
@@ -653,6 +662,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
 
     private static synchronized void quickTransfer(
         @NotNull BlockMenu blockMenu, @NotNull Location location, @NotNull Player player) {
+        if (!canChangeDrawerMode(blockMenu, location)) return;
         final ItemStack itemStack = blockMenu.getItemInSlot(QUANTUM_SLOT);
         if (itemStack == null || itemStack.getType() == Material.AIR) {
             player.sendMessage(Lang.getString("messages.unsupported-operation.drawer.invalid_container"));
@@ -950,6 +960,17 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
         }
         Block b = e.getBlock();
         Location l = b.getLocation();
+        StorageUnitData cached = storages.get(l);
+        if (cached == null) {
+            int boundId = getContainerId(l);
+            if (boundId != -1) cached = DataStorage.getCachedStorageData(boundId).orElse(null);
+        }
+        // setPlaced deliberately refuses an active or ambiguous receipt. Do not
+        // remove the physical owner or drop another bound handle in that state.
+        if (cached != null && cached.hasPendingOrUnverifiedTransfer()) {
+            e.setCancelled(true);
+            return;
+        }
 
         if (useSpecialModel) {
             removeDisplay(l);
@@ -1027,6 +1048,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
             requestData(l, getContainerId(l));
             return;
         }
+        if (data.hasPendingOrUnverifiedTransfer()) return;
         if (!isLocked(l)) {
             for (ItemContainer each : data.copyStoredItems()) {
                 if (each.getAmount() == 0) {
@@ -1079,6 +1101,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     private void switchLock(@NotNull BlockMenu menu, @NotNull Location l) {
+        if (!canChangeDrawerMode(menu, l)) return;
         if (locked.contains(l)) {
             StorageCacheUtils.removeData(l, "locked");
             locked.remove(l);
@@ -1091,6 +1114,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     private void switchVoidExcess(@NotNull BlockMenu menu, @NotNull Location l) {
+        if (!canChangeDrawerMode(menu, l)) return;
         if (voidExcesses.contains(l)) {
             StorageCacheUtils.removeData(l, "voidExcess");
             voidExcesses.remove(l);

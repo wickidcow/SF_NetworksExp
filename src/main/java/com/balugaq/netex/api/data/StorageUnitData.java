@@ -779,6 +779,11 @@ public class StorageUnitData {
         return sourceTransferUnverified;
     }
 
+    /** Refuses unrelated lifecycle work during an active or unresolved transfer receipt. */
+    public synchronized boolean hasPendingOrUnverifiedTransfer() {
+        return withdrawalPreparing || sourceTransferActive || sourceTransferUnverified;
+    }
+
     /**
      * Retains drawer ownership until the destination reports its exact physical
      * addition. No unused withdrawal is sent back through input Void Excess or
