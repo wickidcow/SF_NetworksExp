@@ -180,7 +180,7 @@ public final class DataSource implements AutoCloseable {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             Map<Integer, String> receipt = Map.of(id, serialized);
             try {
-                persistTemplateRecords(receipt);
+                DrawerTemplatePersistence.persist(connection, receipt, false);
                 removeCommittedTemplates(receipt);
                 return true;
             } catch (SQLException exception) {
@@ -639,86 +639,9 @@ public final class DataSource implements AutoCloseable {
             throw new SQLException("Could not validate the Networks item-template recovery journal", exception);
         }
         if (!receipts.isEmpty()) {
-            persistTemplateRecords(receipts);
+            DrawerTemplatePersistence.persist(connection, receipts, true);
             removeCommittedTemplates(receipts);
             logger.info("Recovered " + receipts.size() + " exact Networks drawer item-template receipt(s).");
-        }
-    }
-
-    private void persistTemplateRecords(Map<Integer, String> receipts) throws SQLException {
-        if (!connection.getAutoCommit()) {
-            throw new SQLException("Networks item-template persistence requires its own transaction");
-        }
-        int previousSynchronous;
-        try (Statement statement = connection.createStatement();
-             ResultSet result = statement.executeQuery("PRAGMA synchronous;")) {
-            if (!result.next()) {
-                throw new SQLException("Could not read SQLite durability mode");
-            }
-            previousSynchronous = result.getInt(1);
-        }
-        // SQLite NORMAL may leave the newest WAL commit only in the OS cache.
-        // Force identity commits before discarding their already-forced receipt.
-        try (Statement statement = connection.createStatement()) {
-            statement.execute("PRAGMA synchronous = FULL;");
-        }
-        try {
-            connection.setAutoCommit(false);
-            try (PreparedStatement select = connection.prepareStatement(
-                     "SELECT Item FROM " + DataTables.ITEM_STACK + " WHERE ItemID = ?;");
-                 PreparedStatement insert = connection.prepareStatement(
-                     "INSERT INTO " + DataTables.ITEM_STACK + " (ItemID, Item) VALUES (?,?);")) {
-                boolean inserted = false;
-                for (Map.Entry<Integer, String> receipt : receipts.entrySet()) {
-                    select.setInt(1, receipt.getKey());
-                    boolean exists;
-                    try (ResultSet row = select.executeQuery()) {
-                        exists = row.next();
-                        if (exists && !receipt.getValue().equals(row.getString(1))) {
-                            throw new SQLException("Conflicting Networks drawer item identity " + receipt.getKey()
-                                + "; original SQL and journal bytes have been preserved");
-                        }
-                    }
-                    if (!exists) {
-                        insert.setInt(1, receipt.getKey());
-                        insert.setString(2, receipt.getValue());
-                        insert.executeUpdate();
-                        inserted = true;
-                        // An INSERT trigger or storage fault must not replace the
-                        // identity while still reporting a successful SQL write.
-                        try (ResultSet row = select.executeQuery()) {
-                            if (!row.next() || !receipt.getValue().equals(row.getString(1))) {
-                                throw new SQLException("Networks drawer item-template readback failed for "
-                                    + receipt.getKey());
-                            }
-                        }
-                    }
-                }
-                connection.commit();
-                connection.setAutoCommit(true);
-                if (!inserted) {
-                    // A read-only replay commit does not fsync an earlier WAL write.
-                    // Checkpoint identical existing rows before releasing their receipt.
-                    try (Statement checkpoint = connection.createStatement();
-                         ResultSet result = checkpoint.executeQuery("PRAGMA wal_checkpoint(FULL);")) {
-                        if (!result.next() || result.getInt(1) != 0) {
-                            throw new SQLException("Could not checkpoint recovered Networks item identities");
-                        }
-                    }
-                }
-            } catch (SQLException exception) {
-                try {
-                    if (!connection.getAutoCommit()) connection.rollback();
-                } catch (SQLException rollback) {
-                    exception.addSuppressed(rollback);
-                }
-                throw exception;
-            }
-        } finally {
-            connection.setAutoCommit(true);
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("PRAGMA synchronous = " + previousSynchronous + ';');
-            }
         }
     }
 
