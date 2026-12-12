@@ -40,6 +40,7 @@ final class DrawerTextureCoreBridge {
     private final Method complete;
     private final Method close;
     private final Method reportProgress;
+    private final Method retirementAcknowledged;
 
     DrawerTextureCoreBridge(Plugin owner, Object service, Class<?> grantType) throws ReflectiveOperationException {
         this.owner = Objects.requireNonNull(owner);
@@ -80,6 +81,10 @@ final class DrawerTextureCoreBridge {
         boolean advertisesProgress = Arrays.stream(grantType.getMethods())
             .anyMatch(method -> method.getName().equals("reportProgress"));
         reportProgress = advertisesProgress ? exact(grantType, "reportProgress", boolean.class, long.class) : null;
+        boolean advertisesRetirement = Arrays.stream(grantType.getMethods())
+            .anyMatch(method -> method.getName().equals("isRetirementAcknowledged"));
+        retirementAcknowledged = advertisesRetirement
+            ? exact(grantType, "isRetirementAcknowledged", boolean.class) : null;
     }
 
     static Optional<DrawerTextureCoreBridge> discover(Plugin owner) throws ReflectiveOperationException {
@@ -181,6 +186,15 @@ final class DrawerTextureCoreBridge {
         BooleanSupplier supplier() { return supplier; }
         String authorization() { return id; }
         boolean authorized() { return supplier.getAsBoolean(); }
+        boolean supportsRetirementAcknowledgement() { return retirementAcknowledged != null; }
+
+        // Process-local, read-only signal. Never substitute this for write authorization.
+        boolean isRetirementAcknowledged() {
+            if (!supportsRetirementAcknowledgement()) {
+                throw new IllegalStateException("Numeric drawer retirement acknowledgement unavailable");
+            }
+            return (Boolean) invoke(retirementAcknowledged, raw);
+        }
 
         /** Detached template only; never pass an inventory slot or alter the historical original. */
         ItemStack prepare(ItemStack before) {
