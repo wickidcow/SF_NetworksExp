@@ -14,6 +14,7 @@ import com.ytdd9527.networksexpansion.core.items.SpecialSlimefunItem;
 import com.ytdd9527.networksexpansion.implementation.tools.ItemMover;
 import com.ytdd9527.networksexpansion.utils.DisplayGroupGenerators;
 import com.ytdd9527.networksexpansion.utils.TextUtil;
+import com.ytdd9527.networksexpansion.utils.databases.DataSource;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import com.ytdd9527.networksexpansion.utils.itemstacks.ItemStackUtil;
 import dev.sefiraat.sefilib.entity.display.DisplayGroup;
@@ -940,6 +941,13 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     public void onBreak(@NotNull BlockBreakEvent e) {
+        // Refuse before removing the display, dropping menu contents, or
+        // detaching the bound storage identity. An uncertain SQL transaction
+        // cannot safely accept a new placement-state write.
+        if (DataSource.isGameplayQuarantined()) {
+            e.setCancelled(true);
+            return;
+        }
         Block b = e.getBlock();
         Location l = b.getLocation();
 
@@ -1007,6 +1015,12 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     private void onTick(@NotNull Block block) {
+        // No new background storage mutation or hydration request while the
+        // database owner is quarantined. Already-admitted transfers finish
+        // their own receipts through StorageUnitData, not this ticker.
+        if (DataSource.isGameplayQuarantined()) {
+            return;
+        }
         Location l = block.getLocation();
         StorageUnitData data = storages.get(l);
         if (data == null) {

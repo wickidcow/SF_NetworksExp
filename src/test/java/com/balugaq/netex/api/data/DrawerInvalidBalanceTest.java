@@ -3,6 +3,7 @@ package com.balugaq.netex.api.data;
 import com.balugaq.netex.api.enums.MinecraftVersion;
 import com.balugaq.netex.api.enums.StorageUnitType;
 import com.balugaq.netex.utils.Lang;
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.implementation.machines.unit.NetworksDrawer;
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
@@ -15,6 +16,8 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.block.Block;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 import org.junit.jupiter.api.AfterEach;
@@ -222,6 +225,56 @@ class DrawerInvalidBalanceTest {
                 (offered, unchanged) -> { fail("New withdrawal must be refused"); return 0; }));
             persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 0));
             persistence.verifyNoMoreInteractions();
+        }
+    }
+
+    @Test
+    void quarantinedBreakCancelsBeforeAccessingBlockMenuOrStorage() {
+        DataSource source = mock(DataSource.class);
+        networks.when(Networks::getDataSource).thenReturn(source);
+        when(source.isQuarantined()).thenReturn(true);
+        NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
+        BlockBreakEvent event = mock(BlockBreakEvent.class);
+
+        machine.onBreak(event);
+
+        verify(event).setCancelled(true);
+        verifyNoMoreInteractions(event);
+        persistence.verifyNoInteractions();
+    }
+
+    @Test
+    void quarantinedTickerDoesNotCleanZeroStockOrReadBlockAndNormalTickerStillCleans() throws Exception {
+        DataSource source = mock(DataSource.class);
+        networks.when(Networks::getDataSource).thenReturn(source);
+        when(source.isQuarantined()).thenReturn(true);
+        NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
+        Block block = mock(Block.class);
+        when(block.getLocation()).thenReturn(location);
+        StorageUnitData drawer = drawer(0);
+        ItemContainer original = drawer.getStoredItemsMap().get(3);
+        var storage = NetworksDrawer.getAllStorageData();
+        var prior = storage.put(location, drawer);
+        var tick = NetworksDrawer.class.getDeclaredMethod("onTick", Block.class);
+        tick.setAccessible(true);
+
+        try (var menus = mockStatic(StorageCacheUtils.class)) {
+            tick.invoke(machine, block);
+            verifyNoInteractions(block);
+            menus.verifyNoInteractions();
+            assertSame(drawer, storage.get(location));
+            assertSame(original, drawer.getStoredItemsMap().get(3));
+            assertEquals(0, original.getAmount());
+            persistence.verifyNoInteractions();
+
+            when(source.isQuarantined()).thenReturn(false);
+            tick.invoke(machine, block);
+            verify(block).getLocation();
+            assertNull(drawer.getStoredItemsMap().get(3));
+            persistence.verify(() -> DataStorage.deleteStoredItem(7, 3));
+        } finally {
+            if (prior == null) storage.remove(location, drawer);
+            else storage.replace(location, drawer, prior);
         }
     }
 
