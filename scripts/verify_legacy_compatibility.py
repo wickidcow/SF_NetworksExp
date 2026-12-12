@@ -499,6 +499,8 @@ require("isWorkerRunning" in query_queue and "shutdown(long timeoutMillis)" in q
 require("CREATE UNIQUE INDEX IF NOT EXISTS" in data_source, "drawer uniqueness migration is missing")
 drawer_stock_fold = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerLegacyStockFold.java")
 drawer_startup_transaction = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerStartupTransaction.java")
+drawer_runtime_transaction = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerRuntimeTransaction.java")
+drawer_template_persistence = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerTemplatePersistence.java")
 require("DrawerLegacyStockFold.fold(connection);" in data_source
         and "DrawerLegacyStockFold.requireKnownSchema(connection);" in data_source
         and "FROM main.ItemStored GROUP BY ContainerID, ItemID" in drawer_stock_fold
@@ -1244,8 +1246,16 @@ require(config.get("database", {}).get("integrity-check") is True
 require("PRAGMA quick_check" in data_source
         and "DatabaseBackupManager.createStartupBackup" in data_source
         and "applyAmountChangesTransaction" in data_source
-        and "connection.commit()" in data_source
-        and "connection.rollback()" in data_source,
+        and "runtimeTransaction.execute(connection, () -> writeAmountChanges(changes));" in data_source
+        and "connection.commit();" in drawer_runtime_transaction
+        and "connection.rollback();" in drawer_runtime_transaction
+        and "quarantine(cause);" in drawer_runtime_transaction
+        and "runtimeTransaction::quarantine" in data_source
+        and "quarantine.accept(primary);" in drawer_template_persistence
+        and "runtimeTransaction.requireIdle(connection).prepareStatement(sql)" in data_source
+        and data_source.count("runtimeTransaction.requireIdle(connection).prepareStatement(sql)") == 6
+        and "quarantine(cause);" in drawer_runtime_transaction
+        and "if (isQuarantined())" in drawer_runtime_transaction,
         "transactional drawer persistence, integrity checking, or startup backup is missing")
 require("CargoStorageUnits.recovery.tsv" in recovery_journal
         and "ATOMIC_MOVE" in recovery_journal

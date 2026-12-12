@@ -49,6 +49,7 @@ public final class DataSource implements AutoCloseable {
     private final @NotNull Map<Integer, ItemStack> itemMap = new ConcurrentHashMap<>();
     private final @NotNull Map<String, String> environment = new ConcurrentHashMap<>();
     private Connection connection;
+    private final DrawerRuntimeTransaction runtimeTransaction = new DrawerRuntimeTransaction();
     private DrawerDatabaseLease databaseLease;
     private int nextContainerId;
     private int nextItemId;
@@ -100,7 +101,7 @@ public final class DataSource implements AutoCloseable {
     void saveNewStorageData(@NotNull StorageUnitData storageData) {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             String sql = "INSERT INTO " + DataTables.CONTAINER + " VALUES(?,?,?,?,?);";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setInt(1, storageData.getId());
                 statement.setString(2, storageData.getOwner().getUniqueId().toString());
                 statement.setInt(3, storageData.getSizeType().ordinal());
@@ -117,6 +118,7 @@ public final class DataSource implements AutoCloseable {
     }
 
     synchronized int getNextContainerId() {
+        requireIdentityAdmission();
         requireAvailableId(nextContainerId, "container");
         int id = nextContainerId++;
         persistCounter(CONTAINER_ID_KEY, nextContainerId);
@@ -127,7 +129,7 @@ public final class DataSource implements AutoCloseable {
     StorageUnitData getStorageData(int id) {
         try {
             StorageUnitType[] types = StorageUnitType.values();
-            DrawerStartupSnapshot.ContainerHeader header = DrawerStartupSnapshot.container(connection, id, types.length);
+            DrawerStartupSnapshot.ContainerHeader header = DrawerStartupSnapshot.container(runtimeTransaction.requireIdle(connection), id, types.length);
             if (header == null) {
                 return null;
             }
@@ -147,6 +149,7 @@ public final class DataSource implements AutoCloseable {
     }
 
     synchronized int getItemId(@NotNull ItemStack item) {
+        requireIdentityAdmission();
         ItemStack clone = item.clone();
         ItemStackWrapper wrapper = ItemStackWrapper.wrap(clone);
         for (Map.Entry<Integer, ItemStack> entry : itemMap.entrySet()) {
@@ -180,10 +183,14 @@ public final class DataSource implements AutoCloseable {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             Map<Integer, String> receipt = Map.of(id, serialized);
             try {
-                DrawerTemplatePersistence.persist(connection, receipt, false);
+                DrawerTemplatePersistence.persist(runtimeTransaction.requireIdle(connection), receipt, false,
+                    runtimeTransaction::quarantine);
                 removeCommittedTemplates(receipt);
                 return true;
-            } catch (SQLException exception) {
+            } catch (SQLException | RuntimeException | LinkageError exception) {
+                if (isQuarantined()) {
+                    logger.severe("Networks drawer SQL admission quarantined after item-template persistence failure.");
+                }
                 logger.warning("Networks retained item-template recovery receipt " + id + " after a failed SQL write.");
                 Debug.trace(exception);
                 return false;
@@ -201,7 +208,7 @@ public final class DataSource implements AutoCloseable {
         }
         Networks.getQueryQueue().scheduleUpdate(() -> {
             String sql = "UPDATE " + DataTables.CONTAINER + " SET " + key + " = ? WHERE ContainerID = ?;";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setString(1, value);
                 statement.setInt(2, id);
                 statement.executeUpdate();
@@ -223,7 +230,7 @@ public final class DataSource implements AutoCloseable {
                 + " (ContainerID, ItemID, Amount) VALUES(?,?,?) "
                 + "ON CONFLICT(ContainerID, ItemID) DO UPDATE SET "
                 + "Amount = CAST(Amount AS INTEGER) + CAST(excluded.Amount AS INTEGER);";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setInt(1, containerId);
                 statement.setInt(2, itemId);
                 statement.setInt(3, amount);
@@ -248,7 +255,7 @@ public final class DataSource implements AutoCloseable {
             String sql = "INSERT INTO " + DataTables.ITEM_STORED
                 + " (Amount, ContainerID, ItemID) VALUES(?,?,?) "
                 + "ON CONFLICT(ContainerID, ItemID) DO UPDATE SET Amount = excluded.Amount;";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setInt(1, amount);
                 statement.setInt(2, containerId);
                 statement.setInt(3, itemId);
@@ -265,7 +272,7 @@ public final class DataSource implements AutoCloseable {
     void deleteStoredItem(int containerId, int itemId) {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             String sql = "DELETE FROM " + DataTables.ITEM_STORED + " WHERE ContainerID = ? AND ItemID = ?;";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setInt(1, containerId);
                 statement.setInt(2, itemId);
                 statement.executeUpdate();
@@ -326,7 +333,7 @@ public final class DataSource implements AutoCloseable {
                         success = applyAmountChangesTransaction(immutableSnapshot);
                     } else {
                         DrawerRecoveryJournal.requireExactStartupReplay(recoveryJournalFile, immutableSnapshot);
-                        DrawerAmountStartupReplay.apply(connection, immutableSnapshot,
+                        DrawerAmountStartupReplay.apply(runtimeTransaction.requireIdle(connection), immutableSnapshot,
                             () -> writeAmountChanges(immutableSnapshot));
                         success = true;
                     }
@@ -369,36 +376,17 @@ public final class DataSource implements AutoCloseable {
             return true;
         }
 
-        boolean previousAutoCommit;
         try {
-            previousAutoCommit = connection.getAutoCommit();
-            connection.setAutoCommit(false);
-        } catch (SQLException exception) {
-            logger.warning("Could not begin the Networks drawer amount transaction.");
-            Debug.trace(exception);
-            return false;
-        }
-
-        try {
-            writeAmountChanges(changes);
-            connection.commit();
+            runtimeTransaction.execute(connection, () -> writeAmountChanges(changes));
             return true;
-        } catch (SQLException exception) {
-            try {
-                connection.rollback();
-            } catch (SQLException rollbackException) {
-                exception.addSuppressed(rollbackException);
+        } catch (SQLException | RuntimeException | LinkageError exception) {
+            if (isQuarantined()) {
+                logger.severe("Networks drawer amount transaction failed; SQL admission quarantined until restart.");
+            } else {
+                logger.warning(Lang.getString("messages.data-saving.error-occurred-when-updating-storage"));
             }
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-updating-storage"));
             Debug.trace(exception);
             return false;
-        } finally {
-            try {
-                connection.setAutoCommit(previousAutoCommit);
-            } catch (SQLException exception) {
-                logger.warning("Could not restore SQLite auto-commit after a Networks drawer transaction.");
-                Debug.trace(exception);
-            }
         }
     }
 
@@ -439,13 +427,27 @@ public final class DataSource implements AutoCloseable {
 
     int getIdFromLocation(@NotNull Location location) {
         try {
-            return DrawerStartupSnapshot.locationId(connection, DataStorage.formatLocation(location));
+            return DrawerStartupSnapshot.locationId(runtimeTransaction.requireIdle(connection), DataStorage.formatLocation(location));
         } catch (SQLException exception) {
             throw new IllegalStateException("Could not resolve Networks drawer location", exception);
         }
     }
 
+    /** Reports logical SQL admission; physical ownership is retained until confirmed close. */
+    public boolean isQuarantined() {
+        return runtimeTransaction.isQuarantined();
+    }
+
+    private void requireIdentityAdmission() {
+        if (isQuarantined()) {
+            throw new IllegalStateException("Networks drawer database is quarantined; restart required");
+        }
+    }
+
     public boolean isOpen() {
+        if (isQuarantined()) {
+            return false;
+        }
         try {
             return connection != null && !connection.isClosed();
         } catch (SQLException exception) {
@@ -735,7 +737,7 @@ public final class DataSource implements AutoCloseable {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             String sql = "INSERT INTO " + DataTables.ENVIRONMENT
                 + " (VarName, VarValue) VALUES (?, ?) ON CONFLICT(VarName) DO UPDATE SET VarValue = excluded.VarValue;";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setString(1, key);
                 statement.setInt(2, value);
                 statement.executeUpdate();

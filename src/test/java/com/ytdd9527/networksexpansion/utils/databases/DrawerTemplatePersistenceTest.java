@@ -3,7 +3,11 @@ package com.ytdd9527.networksexpansion.utils.databases;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -73,6 +77,42 @@ class DrawerTemplatePersistenceTest {
             assertEquals("1", value(connection, "PRAGMA synchronous"));
             assertEquals("1", value(connection, "SELECT count(*) FROM ItemStack"));
             assertEquals("original", value(connection, "SELECT Item FROM ItemStack WHERE ItemID='2'"));
+        }
+    }
+
+    @Test
+    void uncertainTemplateRollbackAndFailedCloseCannotAuthorizeLaterSql() throws Exception {
+        try (Connection real = open(); var sql = real.createStatement()) {
+            sql.execute("INSERT INTO ItemStack VALUES ('2','original')");
+            DrawerRuntimeTransaction gate = new DrawerRuntimeTransaction();
+            List<String> calls = new ArrayList<>();
+            Connection fault = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    calls.add(method.getName());
+                    if (method.getName().equals("rollback") || method.getName().equals("close")) {
+                        throw new SQLException("Injected " + method.getName() + " failure");
+                    }
+                    try {
+                        return method.invoke(real, args);
+                    } catch (InvocationTargetException exception) {
+                        throw exception.getCause();
+                    }
+                });
+            Map<Integer, String> receipts = new LinkedHashMap<>();
+            receipts.put(1, "one");
+            receipts.put(2, "conflict");
+            assertThrows(SQLException.class, () -> DrawerTemplatePersistence.persist(
+                gate.requireIdle(fault), receipts, false, gate::quarantine));
+            assertTrue(gate.isQuarantined());
+            assertFalse(real.getAutoCommit());
+            assertEquals(1, calls.stream().filter("setAutoCommit"::equals).count());
+            int count = calls.size();
+            assertThrows(SQLException.class, () -> gate.requireIdle(fault));
+            assertEquals(count, calls.size());
+        }
+        try (Connection reopened = open()) {
+            assertEquals("1", value(reopened, "SELECT count(*) FROM ItemStack"));
+            assertEquals("original", value(reopened, "SELECT Item FROM ItemStack WHERE ItemID='2'"));
         }
     }
 

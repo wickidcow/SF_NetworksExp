@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /** Persist exact drawer template receipts without committing an uncertain transaction. */
 final class DrawerTemplatePersistence {
@@ -13,6 +14,16 @@ final class DrawerTemplatePersistence {
     }
 
     static void persist(Connection connection, Map<Integer, String> receipts, boolean startup) throws SQLException {
+        persist(connection, receipts, startup, ignored -> { });
+    }
+
+    static void persist(Connection connection, Map<Integer, String> receipts, boolean startup,
+                        Consumer<Throwable> quarantine) throws SQLException {
+        boolean[] uncertain = {false};
+        Consumer<Throwable> markUncertain = failure -> {
+            uncertain[0] = true;
+            quarantine.accept(failure);
+        };
         if (!connection.getAutoCommit()) {
             throw new SQLException("Networks item-template persistence requires its own transaction");
         }
@@ -32,18 +43,31 @@ final class DrawerTemplatePersistence {
         }
         Throwable primary = null;
         try {
-            begin(connection);
+            begin(connection, markUncertain);
             boolean inserted;
             try {
                 requireNoTemplateTriggers(connection);
                 inserted = insertMissing(connection, receipts);
                 verify(connection, receipts);
-                connection.commit();
             } catch (SQLException | RuntimeException | Error failure) {
-                rollback(connection, failure);
+                rollback(connection, failure, markUncertain);
                 throw failure;
             }
-            end(connection);
+            try {
+                connection.commit();
+            } catch (SQLException | RuntimeException | Error failure) {
+                // A reported commit failure is not proof that nothing reached disk.
+                // Preserve the receipt and prohibit reuse, even after rollback.
+                markUncertain.accept(failure);
+                try {
+                    connection.rollback();
+                } catch (SQLException | RuntimeException | Error rollbackFailure) {
+                    if (rollbackFailure != failure) failure.addSuppressed(rollbackFailure);
+                }
+                closeUncertain(connection, failure, markUncertain);
+                throw failure;
+            }
+            end(connection, markUncertain);
             if (startup || !inserted) {
                 try (Statement statement = connection.createStatement();
                      ResultSet result = statement.executeQuery("PRAGMA wal_checkpoint(FULL);")) {
@@ -59,14 +83,15 @@ final class DrawerTemplatePersistence {
             throw failure;
         } finally {
             try {
-                if (!connection.isClosed() && connection.getAutoCommit()) {
+                if (!uncertain[0] && !connection.isClosed() && connection.getAutoCommit()) {
                     try (Statement statement = connection.createStatement()) {
                         statement.execute("PRAGMA synchronous = " + synchronous + ';');
                     }
                 }
-            } catch (SQLException failure) {
+            } catch (SQLException | RuntimeException | Error failure) {
+                closeUncertain(connection, failure, markUncertain);
                 if (primary != null) {
-                    primary.addSuppressed(failure);
+                    if (primary != failure) primary.addSuppressed(failure);
                 } else {
                     throw failure;
                 }
@@ -135,46 +160,47 @@ final class DrawerTemplatePersistence {
         }
     }
 
-    private static void begin(Connection connection) throws SQLException {
+    private static void begin(Connection connection, Consumer<Throwable> quarantine) throws SQLException {
         try {
             connection.setAutoCommit(false);
-        } catch (SQLException failure) {
-            closeUncertain(connection, failure);
+        } catch (SQLException | RuntimeException | Error failure) {
+            closeUncertain(connection, failure, quarantine);
             throw failure;
         }
     }
 
-    private static void end(Connection connection) throws SQLException {
+    private static void end(Connection connection, Consumer<Throwable> quarantine) throws SQLException {
         try {
             connection.setAutoCommit(true);
-        } catch (SQLException failure) {
-            closeUncertain(connection, failure);
+        } catch (SQLException | RuntimeException | Error failure) {
+            closeUncertain(connection, failure, quarantine);
             throw failure;
         }
     }
 
-    private static void rollback(Connection connection, Throwable primary) {
+    private static void rollback(Connection connection, Throwable primary, Consumer<Throwable> quarantine) {
         try {
             connection.rollback();
-        } catch (SQLException failure) {
-            primary.addSuppressed(failure);
+        } catch (SQLException | RuntimeException | Error failure) {
+            if (failure != primary) primary.addSuppressed(failure);
             // Setting auto-commit after a failed rollback can commit the very changes
             // that failed validation. Close the uncertain connection instead.
-            closeUncertain(connection, primary);
+            closeUncertain(connection, primary, quarantine);
             return;
         }
         try {
-            end(connection);
-        } catch (SQLException failure) {
-            primary.addSuppressed(failure);
+            end(connection, quarantine);
+        } catch (SQLException | RuntimeException | Error failure) {
+            if (failure != primary) primary.addSuppressed(failure);
         }
     }
 
-    private static void closeUncertain(Connection connection, Throwable primary) {
+    private static void closeUncertain(Connection connection, Throwable primary, Consumer<Throwable> quarantine) {
+        quarantine.accept(primary);
         try {
             connection.close();
-        } catch (SQLException failure) {
-            primary.addSuppressed(failure);
+        } catch (SQLException | RuntimeException | Error failure) {
+            if (failure != primary) primary.addSuppressed(failure);
         }
     }
 }

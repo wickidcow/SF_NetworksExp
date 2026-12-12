@@ -15,10 +15,15 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockbukkit.mockbukkit.MockBukkit;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -457,10 +462,65 @@ class DrawerShutdownReceiptTest {
         assertEquals("save-failed", DataStorage.getLastSaveStatus());
         assertEquals(Map.of("7:3", 10), rows(), "The real JDBC transaction must roll back all writes");
         assertEquals(2, DataStorage.getPendingAmountChangeCount());
+        assertFalse(source.isQuarantined(), "A verified rollback keeps the existing retry policy");
         sql("DROP TRIGGER reject_test_update;");
         DataStorage.saveAmountChange();
         assertTrue(queue.awaitDrained(5_000));
         assertEquals(Map.of("7:3", 17, "7:4", 8), rows());
+    }
+
+    @Test
+    void uncertainRollbackBlocksLaterQueuedSqlAndReplaysExactPendingAmountsAfterRestart() throws Exception {
+        seed(3, 10);
+        seed(4, 50);
+        sql("CREATE TRIGGER reject_test_update BEFORE UPDATE ON ItemStored "
+            + "WHEN NEW.ItemID = '3' BEGIN SELECT RAISE(ABORT, 'injected-test-write-failure'); END;");
+
+        // Keep the production lease, queue, journal and SQLite handle; inject only
+        // the rollback failure through the actual owned connection.
+        Field field = DataSource.class.getDeclaredField("connection");
+        field.setAccessible(true);
+        Connection real = (Connection) field.get(source);
+        List<String> calls = new ArrayList<>();
+        Connection fault = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+            new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                calls.add(method.getName());
+                if (method.getName().equals("rollback")) throw new SQLException("Injected rollback failure");
+                try {
+                    return method.invoke(real, args);
+                } catch (InvocationTargetException exception) {
+                    throw exception.getCause();
+                }
+            });
+        field.set(source, fault);
+        DataStorage.setStoredAmount(7, 3, 17);
+        DataStorage.setStoredAmount(7, 4, 20);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertTrue(source.isQuarantined());
+        assertFalse(source.isOpen());
+        assertFalse(real.getAutoCommit());
+        assertEquals("save-failed", DataStorage.getLastSaveStatus());
+        assertEquals(Map.of("7:3", 10, "7:4", 50), rows());
+        assertEquals(2, DataStorage.getPendingAmountChangeCount());
+
+        int count = calls.size();
+        // A subsequent independent direct stock task and retry must never reach
+        // the uncertain JDBC connection. Existing absolute receipts remain owned.
+        source.addStoredItem(7, 4, 1);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(count, calls.size());
+        assertThrows(IllegalStateException.class, source::getNextContainerId);
+        assertEquals(Map.of("7:3", 10, "7:4", 50), rows());
+
+        DataStorage.checkpointPendingChangesForShutdown();
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("DROP TRIGGER reject_test_update;");
+        reopenAndReplay();
+        assertFalse(source.isQuarantined());
+        assertEquals(Map.of("7:3", 17, "7:4", 20), rows());
     }
 
     @Test
