@@ -109,6 +109,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     public void onEnable() {
         getLogger().info("✦ 🔗 Loading Networks... ✦ | Maintained by wickidcow | Report issues: " + getBugTrackerURL());
         instance = this;
+        ID.beginStartup();
         startupComplete = false;
         NetworksDoctor.resetRuntimeState();
         TransferAudit.reset();
