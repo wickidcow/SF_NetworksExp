@@ -384,8 +384,11 @@ public final class DataSource implements AutoCloseable {
                 for (Map.Entry<Integer, Integer> item : container.getValue().entrySet()) {
                     int itemId = item.getKey();
                     int amount = item.getValue();
-                    boolean deleteRow = (NetworksDrawer.isLocked(containerId) && amount < 0)
-                        || (!NetworksDrawer.isLocked(containerId) && amount <= 0);
+                    // The absolute receipt already encodes the publisher's intent:
+                    // negative is a deletion, zero is a retained item reservation.
+                    // Do not reinterpret it using the live lock cache. That cache
+                    // is not hydrated for unloaded drawers during startup replay.
+                    boolean deleteRow = amount < 0;
                     if (deleteRow) {
                         deleteStatement.setInt(1, containerId);
                         deleteStatement.setInt(2, itemId);

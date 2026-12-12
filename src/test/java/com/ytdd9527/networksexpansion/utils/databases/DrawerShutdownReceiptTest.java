@@ -165,6 +165,74 @@ class DrawerShutdownReceiptTest {
     }
 
     @Test
+    void retainedZeroSurvivesOrdinarySaveAndRestartWithoutLoadedLockCache() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        DataStorage.setStoredAmount(7, 3, 0);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(Map.of("7:3", 0, "7:4", 9), rows(),
+            "An explicit zero amount retains the item reservation even without a loaded drawer");
+        assertFalse(Files.exists(source.getRecoveryJournalFile()));
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 0, "7:4", 9), rows());
+        DataStorage.deleteStoredItem(7, 3);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        reopenAndReplay();
+        assertEquals(Map.of("7:4", 9), rows(), "An explicit deletion still removes the zero reservation");
+    }
+
+    @Test
+    void cancelledZeroAndDeletionReplayWithDistinctSignedIntent() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        seed(5, 11);
+        try (PausedWorker ignored = pauseWorker()) {
+            DataStorage.setStoredAmount(7, 3, 0);
+            DataStorage.deleteStoredItem(7, 4);
+            DataStorage.saveAmountChange();
+            cancelAndCheckpoint();
+            assertEquals(Map.of("7:3", 10, "7:4", 9, "7:5", 11), rows(),
+                "Cancelled SQL leaves all original balances intact");
+            assertEquals(Map.of(new DrawerRecoveryJournal.Key(7, 3), 0,
+                new DrawerRecoveryJournal.Key(7, 4), -1),
+                DrawerRecoveryJournal.read(source.getRecoveryJournalFile()));
+        }
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 0, "7:5", 11), rows(),
+            "Startup replay must retain zero, delete only the tombstone, and preserve unrelated stock");
+    }
+
+    @Test
+    void zeroUpsertFailureRollsBackBatchAndRetainsSignedReceipt() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        seed(5, 11);
+        sql("CREATE TRIGGER reject_test_zero BEFORE UPDATE ON ItemStored "
+            + "WHEN NEW.ItemID = '3' AND NEW.Amount = '0' "
+            + "BEGIN SELECT RAISE(ABORT, 'injected-zero-failure'); END;");
+        DataStorage.setStoredAmount(7, 3, 0);
+        // Exercise the buffered tombstone in the same SQL batch, without a separate direct DELETE.
+        DataStorage.setStoredAmount(7, 4, -1);
+        DataStorage.setStoredAmount(7, 5, 12);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals("save-failed", DataStorage.getLastSaveStatus());
+        assertEquals(Map.of("7:3", 10, "7:4", 9, "7:5", 11), rows());
+        assertEquals(Map.of(new DrawerRecoveryJournal.Key(7, 3), 0,
+            new DrawerRecoveryJournal.Key(7, 4), -1,
+            new DrawerRecoveryJournal.Key(7, 5), 12),
+            DrawerRecoveryJournal.read(source.getRecoveryJournalFile()));
+        sql("DROP TRIGGER reject_test_zero;");
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(Map.of("7:3", 0, "7:5", 12), rows());
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 0, "7:5", 12), rows());
+    }
+
+    @Test
     void completedSaveCannotBeCheckpointedAgain() throws Exception {
         DataStorage.setStoredAmount(7, 3, 7);
         DataStorage.saveAmountChange();
