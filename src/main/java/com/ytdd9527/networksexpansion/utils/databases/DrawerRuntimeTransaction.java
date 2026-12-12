@@ -31,6 +31,43 @@ final class DrawerRuntimeTransaction {
         }
     }
 
+    static void requireMetadataColumn(String key) {
+        if (!"IsPlaced".equals(key) && !"SizeType".equals(key) && !"LastLocation".equals(key)) {
+            throw new IllegalArgumentException("Unsupported drawer column: " + key);
+        }
+    }
+
+    /** A queued metadata write may already have been published to gameplay. Even a
+     * verified SQL rollback cannot authorize reuse of that potentially divergent cache. */
+    void updateContainerMetadata(Connection connection, int id, String key, String value) throws SQLException {
+        requireMetadataColumn(key);
+        try {
+            execute(connection, () -> {
+                String table = "main." + DataTables.CONTAINER;
+                try (var statement = connection.prepareStatement(
+                    "UPDATE " + table + " SET " + key + " = ? WHERE ContainerID = ?;")) {
+                    statement.setString(1, value);
+                    statement.setInt(2, id);
+                    if (statement.executeUpdate() != 1) {
+                        throw new SQLException("Drawer metadata update did not affect exactly one row");
+                    }
+                }
+                try (var statement = connection.prepareStatement(
+                    "SELECT " + key + " FROM " + table + " WHERE ContainerID = ?;")) {
+                    statement.setInt(1, id);
+                    try (var rows = statement.executeQuery()) {
+                        if (!rows.next() || !value.equals(rows.getString(1)) || rows.next()) {
+                            throw new SQLException("Drawer metadata readback mismatch");
+                        }
+                    }
+                }
+            });
+        } catch (SQLException | RuntimeException | Error cause) {
+            quarantine(cause);
+            throw cause;
+        }
+    }
+
     void execute(Connection connection, DrawerStartupTransaction.Work work) throws SQLException {
         requireIdle(connection);
         try {

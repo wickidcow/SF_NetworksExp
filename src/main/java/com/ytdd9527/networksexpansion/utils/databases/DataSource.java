@@ -213,20 +213,16 @@ public final class DataSource implements AutoCloseable {
     }
 
     void updateContainer(int id, @NotNull String key, @NotNull String value) {
-        if (!key.equals("IsPlaced") && !key.equals("SizeType") && !key.equals("LastLocation")) {
-            throw new IllegalArgumentException("Unsupported drawer column: " + key);
-        }
+        DrawerRuntimeTransaction.requireMetadataColumn(key);
         Networks.getQueryQueue().scheduleUpdate(() -> {
-            String sql = "UPDATE " + DataTables.CONTAINER + " SET " + key + " = ? WHERE ContainerID = ?;";
-            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
-                statement.setString(1, value);
-                statement.setInt(2, id);
-                statement.executeUpdate();
+            try {
+                runtimeTransaction.updateContainerMetadata(connection, id, key, value);
                 return true;
             } catch (SQLException exception) {
-                logger.warning(Lang.getString("messages.data-saving.error-occurred-when-updating-container-data"));
-                Debug.trace(exception);
-                return false;
+                // The cache may already reflect this submitted value. Never allow
+                // another SQL operation on a potentially divergent drawer owner.
+                throw new IllegalStateException("Networks drawer metadata persistence failed; "
+                    + "SQL admission quarantined until restart", exception);
             }
         });
     }

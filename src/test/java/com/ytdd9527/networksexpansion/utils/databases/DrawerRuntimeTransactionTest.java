@@ -176,4 +176,89 @@ class DrawerRuntimeTransactionTest {
         }
         assertEquals(List.of(17,700), stock());
     }
+
+    private void seedMetadata() throws SQLException {
+        try (var connection = open(); var sql = connection.createStatement()) {
+            sql.execute(DataTables.CONTAINER_CREATION);
+            sql.execute("INSERT INTO Container VALUES ('7','owner',0,1,'old'),('8','other',1,1,'untouched')");
+        }
+    }
+
+    private List<String> metadata() throws SQLException {
+        try (var connection = open(); var sql = connection.createStatement();
+             var rows = sql.executeQuery("SELECT ContainerID,PlayerUUID,SizeType,IsPlaced,LastLocation "
+                 + "FROM main.Container ORDER BY ContainerID")) {
+            var result = new ArrayList<String>();
+            while (rows.next()) {
+                result.add(String.join("|", rows.getString(1), rows.getString(2), rows.getString(3),
+                    rows.getString(4), rows.getString(5)));
+            }
+            return result;
+        }
+    }
+
+    @Test
+    void metadataWritesRequireExactRowAndReadbackAndIgnoreTemporaryShadow() throws Exception {
+        seedMetadata();
+        var gate = new DrawerRuntimeTransaction();
+        try (var connection = open(); var sql = connection.createStatement()) {
+            sql.execute("CREATE TEMP TABLE Container AS SELECT * FROM main.Container");
+            gate.updateContainerMetadata(connection, 7, "IsPlaced", "0");
+            gate.updateContainerMetadata(connection, 7, "SizeType", "2");
+            gate.updateContainerMetadata(connection, 7, "LastLocation", "new");
+            gate.updateContainerMetadata(connection, 7, "LastLocation", "new");
+            assertFalse(gate.isQuarantined());
+            assertTrue(connection.getAutoCommit());
+            try (var shadow = sql.executeQuery("SELECT IsPlaced, SizeType, LastLocation "
+                + "FROM temp.Container WHERE ContainerID='7'")) {
+                assertTrue(shadow.next());
+                assertEquals(1, shadow.getInt(1));
+                assertEquals(0, shadow.getInt(2));
+                assertEquals("old", shadow.getString(3));
+            }
+        }
+        assertEquals(List.of("7|owner|2|0|new", "8|other|1|1|untouched"), metadata());
+    }
+
+    @Test
+    void missingMetadataRowQuarantinesEvenAfterVerifiedRollback() throws Exception {
+        seedMetadata();
+        var gate = new DrawerRuntimeTransaction();
+        try (var connection = open()) {
+            assertThrows(SQLException.class, () -> gate.updateContainerMetadata(connection, 9, "IsPlaced", "0"));
+            assertTrue(connection.getAutoCommit());
+            assertTrue(gate.isQuarantined());
+            assertThrows(SQLException.class, () -> gate.updateContainerMetadata(connection, 7, "IsPlaced", "0"));
+        }
+        assertEquals(List.of("7|owner|0|1|old", "8|other|1|1|untouched"), metadata());
+    }
+
+    @Test
+    void metadataReadbackMismatchRollsBackAndRefusesFurtherWrites() throws Exception {
+        seedMetadata();
+        var gate = new DrawerRuntimeTransaction();
+        try (var connection = open(); var sql = connection.createStatement()) {
+            sql.execute("CREATE TRIGGER rewrite AFTER UPDATE OF IsPlaced ON Container BEGIN "
+                + "UPDATE Container SET IsPlaced=1 WHERE ContainerID=NEW.ContainerID; "
+                + "UPDATE Container SET LastLocation='changed' WHERE ContainerID='8'; END");
+            assertThrows(SQLException.class, () -> gate.updateContainerMetadata(connection, 7, "IsPlaced", "0"));
+            assertTrue(gate.isQuarantined());
+            assertTrue(connection.getAutoCommit());
+            assertThrows(SQLException.class, () -> gate.requireIdle(connection));
+        }
+        assertEquals(List.of("7|owner|0|1|old", "8|other|1|1|untouched"), metadata());
+    }
+
+    @Test
+    void invalidMetadataColumnRefusesBeforeSqlWithoutQuarantining() throws Exception {
+        seedMetadata();
+        var gate = new DrawerRuntimeTransaction();
+        try (var connection = open()) {
+            assertThrows(IllegalArgumentException.class,
+                () -> gate.updateContainerMetadata(connection, 7, "PlayerUUID", "foreign"));
+            assertFalse(gate.isQuarantined());
+            gate.updateContainerMetadata(connection, 7, "IsPlaced", "0");
+        }
+        assertEquals(List.of("7|owner|0|0|old", "8|other|1|1|untouched"), metadata());
+    }
 }
