@@ -497,7 +497,26 @@ require("Networks-Database-Worker" in query_queue, "single database worker is mi
 require("isWorkerRunning" in query_queue and "shutdown(long timeoutMillis)" in query_queue,
         "bounded database shutdown diagnostics are missing")
 require("CREATE UNIQUE INDEX IF NOT EXISTS" in data_source, "drawer uniqueness migration is missing")
-require("GROUP BY ContainerID, ItemID" in data_source, "duplicate drawer row merge is missing")
+drawer_stock_fold = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerLegacyStockFold.java")
+drawer_startup_transaction = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerStartupTransaction.java")
+require("DrawerLegacyStockFold.fold(connection);" in data_source
+        and "DrawerLegacyStockFold.requireKnownSchema(connection);" in data_source
+        and "FROM main.ItemStored GROUP BY ContainerID, ItemID" in drawer_stock_fold
+        and "SUM(CAST(Amount AS INTEGER))" in drawer_stock_fold
+        and "requireKnownSchema(connection);" in drawer_stock_fold
+        and "pragma_foreign_key_list" in drawer_stock_fold
+        and "sqlite_temp_master" in drawer_stock_fold
+        and "actual + \" EXCEPT \" + expected" in drawer_stock_fold
+        and "expected + \" EXCEPT \" + actual" in drawer_stock_fold
+        and "(SELECT count(*) FROM temp.Networks_ItemStored_Merged)" in drawer_stock_fold,
+        "duplicate drawer row merge, owner/item conservation, or schema admission is missing")
+require("DrawerStartupTransaction.execute(connection, () -> {" in data_source
+        and "if (!connection.getAutoCommit())" in drawer_startup_transaction
+        and "connection.commit();" in drawer_startup_transaction
+        and "connection.rollback();" in drawer_startup_transaction
+        and "throw failure;" in drawer_startup_transaction
+        and "throw failure;\n        }\n        connection.setAutoCommit(true);" in drawer_startup_transaction,
+        "drawer startup transaction must not restore auto-commit after failure")
 require("ON CONFLICT(ContainerID, ItemID) DO UPDATE" in data_source, "atomic drawer UPSERT is missing")
 require("highestUsedId" in data_source, "database counter recovery is missing")
 require("readLegacyRecipe" in blueprint_type and "readCurrentRecipe" in blueprint_type,
