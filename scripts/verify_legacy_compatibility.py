@@ -1261,10 +1261,26 @@ require("PRAGMA quick_check" in data_source
         and "runtimeTransaction::quarantine" in data_source
         and "quarantine.accept(primary);" in drawer_template_persistence
         and "runtimeTransaction.requireIdle(connection).prepareStatement(sql)" in data_source
-        and data_source.count("runtimeTransaction.requireIdle(connection).prepareStatement(sql)") == 6
+        and data_source.count("runtimeTransaction.requireIdle(connection).prepareStatement(sql)") == 5
         and "quarantine(cause);" in drawer_runtime_transaction
         and "if (isQuarantined())" in drawer_runtime_transaction,
         "transactional drawer persistence, integrity checking, or startup backup is missing")
+# Five direct runtime statements still require idle admission. The sixth path,
+# metadata mutation, now owns a verified transaction rather than a direct SQL update.
+metadata_dispatch = data_source.split("void updateContainer(", 1)[-1].split("\n    void addStoredItem(", 1)[0]
+metadata_transaction = drawer_runtime_transaction.split("void updateContainerMetadata(", 1)[-1].split("\n    void execute(", 1)[0]
+require("DrawerRuntimeTransaction.requireMetadataColumn(key);" in metadata_dispatch
+        and "runtimeTransaction.updateContainerMetadata(connection, id, key, value);" in metadata_dispatch
+        and ".prepareStatement(" not in metadata_dispatch
+        and "execute(connection, () -> {" in metadata_transaction
+        and '"main." + DataTables.CONTAINER' in metadata_transaction
+        and "statement.executeUpdate() != 1" in metadata_transaction
+        and "SELECT " in metadata_transaction
+        and "!rows.next() || !value.equals(rows.getString(1)) || rows.next()" in metadata_transaction
+        and "quarantine(cause);" in metadata_transaction
+        and "void execute(Connection connection, DrawerStartupTransaction.Work work) throws SQLException {\n"
+            "        requireIdle(connection);" in drawer_runtime_transaction,
+        "verified drawer metadata transaction or quarantine admission is missing")
 require("CargoStorageUnits.recovery.tsv" in recovery_journal
         and "ATOMIC_MOVE" in recovery_journal
         and "channel.force(true)" in recovery_journal
