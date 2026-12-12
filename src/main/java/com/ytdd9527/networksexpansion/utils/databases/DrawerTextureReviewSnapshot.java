@@ -94,7 +94,7 @@ final class DrawerTextureReviewSnapshot {
                 if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
                 connection.rollback();
                 return new DrawerTextureReviewSnapshot(db, binding, lease, grant, authorization, fingerprint, templates);
-            } catch (SQLException | IOException | RuntimeException | Error failure) {
+            } catch (SQLException | RuntimeException | Error failure) {
                 try {
                     connection.rollback();
                 } catch (SQLException | RuntimeException | Error rollback) {
