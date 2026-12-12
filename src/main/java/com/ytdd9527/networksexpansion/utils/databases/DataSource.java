@@ -507,12 +507,13 @@ public final class DataSource implements AutoCloseable {
         templateJournalFile = DrawerTemplateJournal.pathFor(dataPath);
         try {
             DrawerAmountStartupGate.requireSafePaths(recoveryJournalFile);
+            DrawerTemplateJournal.requireSafePaths(templateJournalFile);
             if (!Networks.getInstance().getConfig().getBoolean("database.recovery-journal", true)
                 && !DrawerRecoveryJournal.read(recoveryJournalFile).isEmpty()) {
                 throw new IOException("Pending Networks drawer amounts require database.recovery-journal to be enabled");
             }
         } catch (IOException exception) {
-            throw new SQLException("Unsafe Networks drawer amount recovery startup; preserve the original receipts", exception);
+            throw new SQLException("Unsafe Networks drawer recovery startup; preserve the original receipts", exception);
         }
         if (Networks.getInstance().getConfig().getBoolean("database.startup-backups.enabled", true)) {
             int retained = Math.max(1,
@@ -640,7 +641,11 @@ public final class DataSource implements AutoCloseable {
         }
         if (!receipts.isEmpty()) {
             DrawerTemplatePersistence.persist(connection, receipts, true);
-            removeCommittedTemplates(receipts);
+            try {
+                DrawerTemplateJournal.retireStartup(templateJournalFile, receipts);
+            } catch (IOException exception) {
+                throw new SQLException("Could not retire verified Networks startup item-template receipts", exception);
+            }
             logger.info("Recovered " + receipts.size() + " exact Networks drawer item-template receipt(s).");
         }
     }
