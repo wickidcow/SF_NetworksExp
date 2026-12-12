@@ -432,6 +432,98 @@ class DrawerInvalidBalanceTest {
         }
     }
 
+    @Test
+    void directMutatorsAndNewTransfersRejectSqlQuarantine() {
+        StorageUnitData drawer = drawer(16);
+        DataSource source = mock(DataSource.class);
+        networks.when(Networks::getDataSource).thenReturn(source);
+        when(source.isQuarantined()).thenReturn(true);
+        assertNewMutationsRefused(drawer);
+        when(source.isQuarantined()).thenReturn(false);
+        drawer.setPlaced(false);
+        drawer.setSizeType(StorageUnitType.MINI);
+        Location next = location.clone().add(1, 0, 0);
+        drawer.setLastLocation(next);
+        drawer.setItemAmount(3, 5);
+        drawer.removeAmount(3, 2);
+        drawer.removeItem(3);
+        assertFalse(drawer.isPlaced());
+        assertEquals(StorageUnitType.MINI, drawer.getSizeType());
+        assertEquals(next, drawer.getLastLocation());
+        assertFalse(drawer.getStoredItemsMap().containsKey(3));
+        persistence.verify(() -> DataStorage.setContainerStatus(7, false));
+        persistence.verify(() -> DataStorage.setContainerSizeType(7, StorageUnitType.MINI));
+        persistence.verify(() -> DataStorage.setContainerLocation(7, next));
+        persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 5));
+        persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 3));
+        persistence.verify(() -> DataStorage.deleteStoredItem(7, 3));
+        persistence.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void withdrawalPreparationRefusesNewMutationButOrdinaryWithdrawalStillDeletesEmptyEntry() throws Exception {
+        StorageUnitData drawer = drawer(16);
+        // Inject the precise preparation state; separate normal-path control below.
+        Field preparing = StorageUnitData.class.getDeclaredField("withdrawalPreparing");
+        preparing.setAccessible(true);
+        try {
+            preparing.setBoolean(drawer, true);
+            assertNewMutationsRefused(drawer);
+        } finally {
+            preparing.setBoolean(drawer, false);
+        }
+        ItemStack result = drawer.requestItem0(location, new ItemRequest(template.clone(), 16), false);
+        assertNotNull(result);
+        assertEquals(template.asQuantity(16), result);
+        assertFalse(drawer.getStoredItemsMap().containsKey(3));
+        persistence.verify(() -> DataStorage.deleteStoredItem(7, 3));
+        persistence.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void actualVerifiedWithdrawalCallbackCannotMutateDrawerThroughPublicSetters() {
+        StorageUnitData drawer = drawer(16);
+        ItemContainer original = drawer.getStoredItemsMap().get(3);
+        assertEquals(3, drawer.withdrawToVerifiedDestination(location, original, 3, false,
+            (offered, unchanged) -> {
+                assertNewMutationsRefused(drawer);
+                assertTrue(unchanged.getAsBoolean());
+                return 3;
+            }));
+        assertEquals(13, original.getAmount());
+        assertFalse(drawer.hasPendingOrUnverifiedTransfer());
+        persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 13));
+        persistence.verifyNoMoreInteractions();
+    }
+
+    private void assertNewMutationsRefused(StorageUnitData drawer) {
+        ItemContainer original = drawer.getStoredItemsMap().get(3);
+        drawer.setPlaced(false);
+        drawer.setSizeType(StorageUnitType.MINI);
+        drawer.setLastLocation(location.clone().add(1, 0, 0));
+        drawer.setItemAmount(3, -1);
+        drawer.setItemAmount(3, 2);
+        drawer.removeAmount(3, 2);
+        drawer.removeItem(3);
+        ItemStack incoming = template.asQuantity(13);
+        drawer.depositItemStack0(location, incoming, true);
+        assertEquals(0, drawer.addStoredItem0(location, incoming, 13, true, false));
+        assertNull(drawer.requestItem0(location, new ItemRequest(template.clone(), 3), false));
+        assertEquals(0, drawer.depositFromVerifiedSource(location, original, incoming, 13,
+            (amount, unchanged) -> { fail("Unexpected physical debit"); return false; }));
+        assertEquals(0, drawer.depositFromVerifiedSource(location, incoming, false, false,
+            (amount, unchanged) -> { fail("Unexpected physical debit"); return false; }));
+        assertEquals(0, drawer.withdrawToVerifiedDestination(location, original, 3, false,
+            (offered, unchanged) -> { fail("Unexpected physical credit"); return 0; }));
+        assertTrue(drawer.isPlaced());
+        assertEquals(StorageUnitType.TINY, drawer.getSizeType());
+        assertEquals(location, drawer.getLastLocation());
+        assertSame(original, drawer.getStoredItemsMap().get(3));
+        assertEquals(16, original.getAmount());
+        assertEquals(template.asQuantity(13), incoming);
+        persistence.verifyNoInteractions();
+    }
+
     private StorageUnitData drawer(int amount) {
         var entries = new ConcurrentHashMap<Integer, ItemContainer>();
         entries.put(3, new ItemContainer(3, template, amount));
