@@ -114,24 +114,54 @@ public final class DataStorage {
     }
 
     public static void setContainerStatus(int id, boolean placed) {
-        if (isContainerLoaded(id)) {
-            getCachedStorageData(id).ifPresent(data -> data.setPlaced(placed));
+        if (DataSource.isGameplayQuarantined()) return;
+        Optional<StorageUnitData> cached = CACHE.get(id);
+        if (cached != null) {
+            cached.ifPresent(data -> data.setPlaced(placed));
+            return;
         }
         dataSource().updateContainer(id, "IsPlaced", placed ? "1" : "0");
     }
 
     public static void setContainerSizeType(int id, @NotNull StorageUnitType type) {
-        if (isContainerLoaded(id)) {
-            getCachedStorageData(id).ifPresent(data -> data.setSizeType(type));
+        if (DataSource.isGameplayQuarantined()) return;
+        Optional<StorageUnitData> cached = CACHE.get(id);
+        if (cached != null) {
+            cached.ifPresent(data -> data.setSizeType(type));
+            return;
         }
         dataSource().updateContainer(id, "SizeType", String.valueOf(type.ordinal()));
     }
 
     public static void setContainerLocation(int id, @NotNull Location location) {
-        if (isContainerLoaded(id)) {
-            getCachedStorageData(id).ifPresent(data -> data.setLastLocation(location));
+        if (DataSource.isGameplayQuarantined()) return;
+        Optional<StorageUnitData> cached = CACHE.get(id);
+        if (cached != null) {
+            cached.ifPresent(data -> data.setLastLocation(location));
+            return;
         }
         dataSource().updateContainer(id, "LastLocation", formatLocation(location));
+    }
+
+    public static void persistContainerStatus(@NotNull StorageUnitData owner, boolean placed) {
+        persistContainerChange(owner, "IsPlaced", placed ? "1" : "0");
+    }
+
+    public static void persistContainerSizeType(@NotNull StorageUnitData owner, @NotNull StorageUnitType type) {
+        persistContainerChange(owner, "SizeType", String.valueOf(type.ordinal()));
+    }
+
+    public static void persistContainerLocation(@NotNull StorageUnitData owner, @NotNull Location location) {
+        persistContainerChange(owner, "LastLocation", formatLocation(location));
+    }
+
+    /** Submit exactly one owner-admitted placement metadata write before changing its cache. */
+    private static void persistContainerChange(@NotNull StorageUnitData owner, String key, String value) {
+        if (!Thread.holdsLock(owner) || CACHE.getOrDefault(owner.getId(), Optional.empty()).orElse(null) != owner
+            || owner.hasPendingOrUnverifiedTransfer() || DataSource.isGameplayQuarantined()) {
+            throw new IllegalStateException("Drawer metadata write has no current admitted owner");
+        }
+        dataSource().updateContainer(owner.getId(), key, value);
     }
 
     // These methods intentionally do not mutate the current StorageUnitData snapshot.

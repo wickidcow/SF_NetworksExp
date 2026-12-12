@@ -257,8 +257,8 @@ public class StorageUnitData {
             return;
         }
         if (this.isPlaced != isPlaced) {
+            DataStorage.persistContainerStatus(this, isPlaced);
             this.isPlaced = isPlaced;
-            DataStorage.setContainerStatus(id, isPlaced);
         }
     }
 
@@ -267,8 +267,8 @@ public class StorageUnitData {
             return;
         }
         if (this.sizeType != sizeType) {
+            DataStorage.persistContainerSizeType(this, sizeType);
             this.sizeType = sizeType;
-            DataStorage.setContainerSizeType(id, sizeType);
         }
     }
 
@@ -277,8 +277,9 @@ public class StorageUnitData {
             return;
         }
         if (!lastLocation.equals(this.lastLocation)) {
-            this.lastLocation = lastLocation.clone();
-            DataStorage.setContainerLocation(id, this.lastLocation);
+            Location next = lastLocation.clone();
+            DataStorage.persistContainerLocation(this, next);
+            this.lastLocation = next;
         }
     }
 

@@ -451,9 +451,9 @@ class DrawerInvalidBalanceTest {
         assertEquals(StorageUnitType.MINI, drawer.getSizeType());
         assertEquals(next, drawer.getLastLocation());
         assertFalse(drawer.getStoredItemsMap().containsKey(3));
-        persistence.verify(() -> DataStorage.setContainerStatus(7, false));
-        persistence.verify(() -> DataStorage.setContainerSizeType(7, StorageUnitType.MINI));
-        persistence.verify(() -> DataStorage.setContainerLocation(7, next));
+        persistence.verify(() -> DataStorage.persistContainerStatus(drawer, false));
+        persistence.verify(() -> DataStorage.persistContainerSizeType(drawer, StorageUnitType.MINI));
+        persistence.verify(() -> DataStorage.persistContainerLocation(drawer, next));
         persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 5));
         persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 3));
         persistence.verify(() -> DataStorage.deleteStoredItem(7, 3));
