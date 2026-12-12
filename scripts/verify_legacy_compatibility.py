@@ -500,6 +500,14 @@ require("CREATE UNIQUE INDEX IF NOT EXISTS" in data_source, "drawer uniqueness m
 drawer_stock_fold = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerLegacyStockFold.java")
 drawer_startup_transaction = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerStartupTransaction.java")
 drawer_runtime_transaction = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerRuntimeTransaction.java")
+drawer_startup_observation = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerTextureStartupObservation.java")
+drawer_core_bridge = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerTextureCoreBridge.java")
+require("DrawerTextureCoreBridge.requireOrdinaryStartup(Networks.getInstance())" in data_source
+        and data_source.index("DrawerDatabaseLease.acquire(dataPath)") < data_source.index("DrawerTextureStartupGuard.requireClear(dataPath)") < data_source.index("startupObservation.verify();") < data_source.index("DatabaseBackupManager.createStartupBackup(dataPath")
+        and data_source.index("startupObservation.verify();") < data_source.index("DriverManager.getConnection(")
+        and 'Status.PENDING : Status.UNAVAILABLE' in drawer_startup_observation
+        and 'status != DrawerTextureStartupObservation.Status.NO_PENDING_CHECKPOINT' in drawer_core_bridge,
+        "drawer startup must establish core observation under owner lease before database mutation; legacy false is unavailable")
 drawer_template_persistence = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerTemplatePersistence.java")
 require("DrawerLegacyStockFold.fold(connection);" in data_source
         and "DrawerLegacyStockFold.requireKnownSchema(connection);" in data_source

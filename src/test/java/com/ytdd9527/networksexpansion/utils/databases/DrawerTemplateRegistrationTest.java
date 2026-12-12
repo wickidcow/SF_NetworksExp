@@ -108,7 +108,7 @@ class DrawerTemplateRegistrationTest {
             });
         queue = new QueryQueue();
         field(Networks.class, "queryQueue").set(null, queue);
-        source = new DataSource();
+        source = new DataSource(() -> { });
         field(Networks.class, "dataSource").set(null, source);
         queue.startThread();
         assertTrue(queue.awaitDrained(5_000));
@@ -1026,7 +1026,7 @@ class DrawerTemplateRegistrationTest {
     private void openRuntime() throws Exception {
         queue = new QueryQueue();
         field(Networks.class, "queryQueue").set(null, queue);
-        source = new DataSource();
+        source = new DataSource(() -> { });
         field(Networks.class, "dataSource").set(null, source);
         queue.startThread();
         assertTrue(queue.awaitDrained(5_000));

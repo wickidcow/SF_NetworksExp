@@ -3,6 +3,7 @@ package com.ytdd9527.networksexpansion.utils.databases;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
@@ -20,6 +21,7 @@ final class DrawerTextureCoreBridge {
     private final Object service;
     private final Class<?> grantType;
     private final Method pending;
+    private final Method startupStatus;
     private final Method register;
     private final Method prepare;
     private final Method classify;
@@ -51,6 +53,7 @@ final class DrawerTextureCoreBridge {
         }
         Class<?> api = service.getClass();
         pending = exact(api, "isNetworksMaintenancePending", boolean.class, Plugin.class);
+        startupStatus = DrawerTextureStartupObservation.bind(api, Plugin.class, grantType.getClassLoader());
         register = exact(api, "registerNetworksDrawerMaintenance", boolean.class, Plugin.class, Consumer.class);
         prepare = exact(api, "prepareNetworksDrawerTemplate", ItemStack.class, grantType, ItemStack.class);
         Method classification = null;
@@ -91,10 +94,15 @@ final class DrawerTextureCoreBridge {
         if (!Bukkit.isPrimaryThread()) throw new IllegalStateException("Drawer bridge discovery requires the primary thread");
         Plugin core = Bukkit.getPluginManager().getPlugin("Slimefun");
         if (core == null || !core.isEnabled()) throw new IllegalStateException("Slimefun is unavailable");
+        ClassLoader coreLoader = core.getClass().getClassLoader();
+        Class<?> grantType = optionalType(GRANT_CLASS, coreLoader);
+        boolean maintenanceTypePresent = grantType != null || optionalType(
+            "io.github.thebusybiscuit.slimefun4.core.services.stability.NetworksMaintenanceStatus", coreLoader) != null;
         Method doctor;
         try {
             doctor = core.getClass().getMethod("getItemDoctorService");
         } catch (NoSuchMethodException olderCore) {
+            if (maintenanceTypePresent) throw olderCore;
             return Optional.empty();
         }
         if (!Modifier.isStatic(doctor.getModifiers())) throw new NoSuchMethodException("Incompatible Doctor getter");
@@ -103,23 +111,54 @@ final class DrawerTextureCoreBridge {
         try {
             resourcePack = itemDoctor.getClass().getMethod("getResourcePackDoctor");
         } catch (NoSuchMethodException olderCore) {
+            if (maintenanceTypePresent) throw olderCore;
             return Optional.empty();
         }
         Object service = Objects.requireNonNull(resourcePack.invoke(itemDoctor), "Missing resource pack Doctor");
         boolean advertised = Arrays.stream(service.getClass().getMethods()).anyMatch(method ->
             method.getName().equals("isNetworksMaintenancePending")
+                || method.getName().equals("getNetworksMaintenanceStatus")
                 || method.getName().equals("registerNetworksDrawerMaintenance")
                 || method.getName().equals("prepareNetworksDrawerTemplate")
                 || method.getName().equals("classifyNetworksDrawerTemplate"));
-        Class<?> grantType;
-        try {
-            grantType = Class.forName(GRANT_CLASS, false, core.getClass().getClassLoader());
-        } catch (ClassNotFoundException absent) {
-            if (advertised) throw absent;
+        if (grantType == null) {
+            if (advertised || maintenanceTypePresent) throw new ClassNotFoundException(GRANT_CLASS);
             return Optional.empty();
         }
         if (!advertised) throw new NoSuchMethodException("Numeric drawer grant present without service contract");
         return Optional.of(new DrawerTextureCoreBridge(owner, service, grantType));
+    }
+
+    private static Class<?> optionalType(String name, ClassLoader loader) {
+        try {
+            return Class.forName(name, false, loader);
+        } catch (ClassNotFoundException absent) {
+            return null;
+        }
+    }
+
+    /**
+     * Ordinary startup refusal boundary, called under the database lease before opening SQLite.
+     * A core without the optional contract retains its historical local receipt checks.
+     * An advertised contract must positively establish no pending checkpoint; even that
+     * observation does not replace the local owner/receipt checks or authorize migration.
+     */
+    static void requireOrdinaryStartup(Plugin owner) throws SQLException {
+        try {
+            if (!Bukkit.isPrimaryThread() || owner == null || !owner.isEnabled()
+                || Bukkit.getPluginManager().getPlugin("Networks") != owner) {
+                throw new IllegalStateException("Networks startup owner unavailable");
+            }
+            var bridge = discover(owner);
+            if (bridge.isEmpty()) return;
+            var status = bridge.get().startupObservation();
+            if (status != DrawerTextureStartupObservation.Status.NO_PENDING_CHECKPOINT) {
+                throw new SQLException("Networks drawer core checkpoint: " + status
+                    + "; ordinary database startup refused. Preserve core and addon recovery receipts.");
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            throw new SQLException("Networks drawer core startup observation unavailable; preserve recovery receipts", failure);
+        }
     }
 
     private static Method exact(Class<?> type, String name, Class<?> result, Class<?>... args)
@@ -138,6 +177,14 @@ final class DrawerTextureCoreBridge {
         }
     }
 
+    DrawerTextureStartupObservation.Status startupObservation() {
+        return DrawerTextureStartupObservation.read(service, owner, startupStatus, pending, () -> {
+            requirePrimary();
+            return true;
+        });
+    }
+
+    // Legacy hint retained for existing internal callers; never use false as admission.
     boolean pending() {
         requirePrimary();
         return (Boolean) invoke(pending, service, owner);

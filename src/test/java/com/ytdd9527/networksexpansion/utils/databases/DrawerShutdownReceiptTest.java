@@ -556,6 +556,33 @@ class DrawerShutdownReceiptTest {
     }
 
     @Test
+    void unavailableCoreObservationRefusesBeforeOpeningDatabaseAndReleasesLease() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        source = null;
+        Path db = directory.resolve("CargoStorageUnits.db");
+        byte[] before = Files.readAllBytes(db);
+        config.set("database.startup-backups.enabled", true);
+        List<String> names;
+        try (var paths = Files.list(directory)) {
+            names = paths.map(path -> path.getFileName().toString()).sorted().toList();
+        }
+        SQLException rejected = assertThrows(SQLException.class, () -> new DataSource(() -> {
+            // The observation must run after acquisition of the cooperative lease.
+            assertThrows(java.io.IOException.class, () -> DrawerDatabaseLease.acquire(directory));
+            throw new SQLException("UNAVAILABLE");
+        }));
+        assertEquals("UNAVAILABLE", rejected.getMessage());
+        assertArrayEquals(before, Files.readAllBytes(db));
+        try (var paths = Files.list(directory)) {
+            assertEquals(names, paths.map(path -> path.getFileName().toString()).sorted().toList());
+        }
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertTrue(lease.owns(directory));
+        }
+    }
+
+    @Test
     void configuredDisabledJournalDoesNotPreventNormalSqlOrCreateAFile() throws Exception {
         config.set("database.recovery-journal", false);
         DataStorage.setStoredAmount(7, 3, 4);
@@ -586,7 +613,7 @@ class DrawerShutdownReceiptTest {
     private void openRuntime() throws Exception {
         queue = new QueryQueue();
         field("queryQueue").set(null, queue);
-        source = new DataSource();
+        source = new DataSource(() -> { });
         field("dataSource").set(null, source);
         queue.startThread();
         assertTrue(queue.awaitDrained(5_000), "Initial counter writes complete before the scenario");

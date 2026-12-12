@@ -59,10 +59,20 @@ public final class DataSource implements AutoCloseable {
     private String integrityStatus = "not-run";
     private String lastBackup = "none";
 
+    @FunctionalInterface
+    interface StartupObservation {
+        void verify() throws SQLException;
+    }
+
     public DataSource() throws ClassNotFoundException, SQLException {
+        this(() -> DrawerTextureCoreBridge.requireOrdinaryStartup(Networks.getInstance()));
+    }
+
+    // Package-private seam for isolated database fixtures without a loaded core.
+    DataSource(StartupObservation startupObservation) throws ClassNotFoundException, SQLException {
         logger = Networks.getInstance().getLogger();
         try {
-            connect();
+            connect(java.util.Objects.requireNonNull(startupObservation));
             verifyIntegrity();
             createTable();
             replayTemplateJournal();
@@ -482,7 +492,7 @@ public final class DataSource implements AutoCloseable {
         }
     }
 
-    private void connect() throws SQLException, ClassNotFoundException {
+    private void connect(StartupObservation startupObservation) throws SQLException, ClassNotFoundException {
         File dataFolder = Networks.getInstance().getDataFolder();
         if (!dataFolder.exists() && !dataFolder.mkdirs()) {
             throw new IllegalStateException(
@@ -499,6 +509,7 @@ public final class DataSource implements AutoCloseable {
         }
         // Refuse before backup, schema changes, journal replay or cache publication.
         DrawerTextureStartupGuard.requireClear(dataPath);
+        startupObservation.verify();
         databaseFile = dataPath.resolve("CargoStorageUnits.db");
         try {
             DrawerDatabasePath.requireStartup(dataPath.toRealPath().resolve("CargoStorageUnits.db"));
