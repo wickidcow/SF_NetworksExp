@@ -322,10 +322,17 @@ public final class DataSource implements AutoCloseable {
                         // If this fails, absolutely no portion of the SQLite transaction may run.
                         DrawerRecoveryJournal.merge(recoveryJournalFile, immutableSnapshot);
                     }
-                    success = applyAmountChangesTransaction(immutableSnapshot);
-                } catch (IOException exception) {
+                    if (recordJournal) {
+                        success = applyAmountChangesTransaction(immutableSnapshot);
+                    } else {
+                        DrawerRecoveryJournal.requireExactStartupReplay(recoveryJournalFile, immutableSnapshot);
+                        DrawerAmountStartupReplay.apply(connection, immutableSnapshot,
+                            () -> writeAmountChanges(immutableSnapshot));
+                        success = true;
+                    }
+                } catch (IOException | SQLException exception) {
                     success = false;
-                    logger.warning("Networks refused a drawer SQL update because the recovery journal failed.");
+                    logger.warning("Networks refused a drawer SQL update because recovery validation failed.");
                     Debug.trace(exception);
                 } catch (RuntimeException | LinkageError exception) {
                     success = false;
@@ -372,6 +379,30 @@ public final class DataSource implements AutoCloseable {
             return false;
         }
 
+        try {
+            writeAmountChanges(changes);
+            connection.commit();
+            return true;
+        } catch (SQLException exception) {
+            try {
+                connection.rollback();
+            } catch (SQLException rollbackException) {
+                exception.addSuppressed(rollbackException);
+            }
+            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-updating-storage"));
+            Debug.trace(exception);
+            return false;
+        } finally {
+            try {
+                connection.setAutoCommit(previousAutoCommit);
+            } catch (SQLException exception) {
+                logger.warning("Could not restore SQLite auto-commit after a Networks drawer transaction.");
+                Debug.trace(exception);
+            }
+        }
+    }
+
+    private void writeAmountChanges(Map<Integer, ? extends Map<Integer, Integer>> changes) throws SQLException {
         String upsert = "INSERT INTO " + DataTables.ITEM_STORED
             + " (Amount, ContainerID, ItemID) VALUES(?,?,?) "
             + "ON CONFLICT(ContainerID, ItemID) DO UPDATE SET Amount = excluded.Amount;";
@@ -403,24 +434,6 @@ public final class DataSource implements AutoCloseable {
             }
             deleteStatement.executeBatch();
             upsertStatement.executeBatch();
-            connection.commit();
-            return true;
-        } catch (SQLException exception) {
-            try {
-                connection.rollback();
-            } catch (SQLException rollbackException) {
-                exception.addSuppressed(rollbackException);
-            }
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-updating-storage"));
-            Debug.trace(exception);
-            return false;
-        } finally {
-            try {
-                connection.setAutoCommit(previousAutoCommit);
-            } catch (SQLException exception) {
-                logger.warning("Could not restore SQLite auto-commit after a Networks drawer transaction.");
-                Debug.trace(exception);
-            }
         }
     }
 

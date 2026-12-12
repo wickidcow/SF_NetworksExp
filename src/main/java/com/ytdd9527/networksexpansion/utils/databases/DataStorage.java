@@ -178,6 +178,7 @@ public final class DataStorage {
         Path journal = dataSource().getRecoveryJournalFile();
         final Map<Integer, Map<Integer, Integer>> recovered;
         try {
+            DrawerAmountStartupGate.requireSafePaths(journal);
             Map<DrawerRecoveryJournal.Key, Integer> flat = DrawerRecoveryJournal.read(journal);
             recoveryEntryCount = flat.size();
             if (flat.isEmpty()) {
@@ -203,15 +204,22 @@ public final class DataStorage {
      * The SQLite work remains on the ordered database worker; normal runtime saves do not wait here.
      */
     public static void requireStartupRecoveryComplete(long timeoutMillis) {
-        if (!recoveryJournalEnabled()) {
-            // DataSource.connect refuses pending receipts with recovery explicitly disabled.
-            return;
+        if (recoveryJournalEnabled()) {
+            QueryQueue queue = Objects.requireNonNull(Networks.getQueryQueue(), "Networks drawer startup queue");
+            boolean drained = queue.awaitDrained(timeoutMillis);
+            QueryQueue.QueueSnapshot state = queue.snapshot();
+            DrawerAmountStartupGate.requireReplayComplete(drained, state.workerRunning(), state.accepting(),
+                SAVE_IN_FLIGHT.get(), state.failed(), state.rejected(), state.cancelled(), lastSaveStatus);
         }
-        QueryQueue queue = Objects.requireNonNull(Networks.getQueryQueue(), "Networks drawer startup queue");
-        boolean drained = queue.awaitDrained(timeoutMillis);
-        QueryQueue.QueueSnapshot state = queue.snapshot();
-        DrawerAmountStartupGate.requireReplayComplete(drained, state.workerRunning(), state.accepting(),
-            SAVE_IN_FLIGHT.get(), state.failed(), state.rejected(), state.cancelled(), lastSaveStatus);
+        Path journal = dataSource().getRecoveryJournalFile();
+        try {
+            DrawerAmountStartupGate.requireSafePaths(journal);
+            if (!DrawerRecoveryJournal.read(journal).isEmpty()) {
+                throw new IOException("Unretired Networks amount recovery entries");
+            }
+        } catch (IOException exception) {
+            throw new IllegalStateException("Networks amount recovery receipt is not clear; preserve it", exception);
+        }
     }
 
     /**
@@ -315,7 +323,11 @@ public final class DataStorage {
                 boolean journalRetained = false;
                 if (recoveryJournalEnabled()) {
                     try {
-                        DrawerRecoveryJournal.removeCommitted(dataSource().getRecoveryJournalFile(), snapshot);
+                        if (recoveryReplay) {
+                            DrawerRecoveryJournal.retireStartupReplay(dataSource().getRecoveryJournalFile(), snapshot);
+                        } else {
+                            DrawerRecoveryJournal.removeCommitted(dataSource().getRecoveryJournalFile(), snapshot);
+                        }
                         recoveryEntryCount = DrawerRecoveryJournal.count(dataSource().getRecoveryJournalFile());
                     } catch (IOException exception) {
                         // The transaction committed. Keeping an idempotent absolute-value journal is safe and

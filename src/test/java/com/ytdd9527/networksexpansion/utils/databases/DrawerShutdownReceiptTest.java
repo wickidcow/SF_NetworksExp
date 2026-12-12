@@ -252,6 +252,81 @@ class DrawerShutdownReceiptTest {
     }
 
     @Test
+    void startupReplayRefusesSilentUpdateAndDeleteFailures() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        seed(9, 6);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 0, 4, -1, 5, 8)));
+        byte[] before = Files.readAllBytes(journal);
+        sql("CREATE TRIGGER ignore_test_update BEFORE UPDATE ON ItemStored "
+            + "WHEN NEW.ItemID = '3' BEGIN SELECT RAISE(IGNORE); END;");
+        DataStorage.replayRecoveryJournal();
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals(Map.of("7:3", 10, "7:4", 9, "7:9", 6), rows());
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        sql("DROP TRIGGER ignore_test_update;");
+        sql("CREATE TRIGGER ignore_test_delete BEFORE DELETE ON ItemStored "
+            + "WHEN OLD.ItemID = '4' BEGIN SELECT RAISE(IGNORE); END;");
+        DataStorage.replayRecoveryJournal();
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals(Map.of("7:3", 10, "7:4", 9, "7:9", 6), rows());
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        sql("DROP TRIGGER ignore_test_delete;");
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 0, "7:5", 8, "7:9", 6), rows());
+    }
+
+    @Test
+    void changedStartupReceiptBeforeQueuedReplayIsPreservedWithoutSqlChanges() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        try (PausedWorker paused = pauseWorker()) {
+            DataStorage.replayRecoveryJournal();
+            DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 2)));
+            byte[] changed = Files.readAllBytes(journal);
+            paused.release.countDown();
+            assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+            assertEquals(Map.of("7:3", 10), rows());
+            assertArrayEquals(changed, Files.readAllBytes(journal));
+        }
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 2), rows());
+    }
+
+    @Test
+    void startupAdmissionRechecksReceiptAfterEarlierEmptyResult() throws Exception {
+        seed(3, 10);
+        DataStorage.replayRecoveryJournal();
+        assertEquals("recovery-empty", DataStorage.getLastSaveStatus());
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        byte[] before = Files.readAllBytes(journal);
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals(Map.of("7:3", 10), rows());
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 7), rows());
+    }
+
+    @Test
+    void startupRetirementRefusesChangedOrAmbiguousReceipt() throws Exception {
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 2)));
+        byte[] before = Files.readAllBytes(journal);
+        assertThrows(java.io.IOException.class,
+            () -> DrawerRecoveryJournal.retireStartupReplay(journal, Map.of(7, Map.of(3, 7))));
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        Path temporary = journal.resolveSibling(journal.getFileName() + ".tmp");
+        Files.writeString(temporary, "ambiguous");
+        assertThrows(java.io.IOException.class,
+            () -> DrawerRecoveryJournal.retireStartupReplay(journal, Map.of(7, Map.of(3, 2))));
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        assertEquals("ambiguous", Files.readString(temporary));
+    }
+
+    @Test
     void startupAdmissionRefusesQueueRejection() throws Exception {
         seed(3, 10);
         Path journal = source.getRecoveryJournalFile();
