@@ -463,6 +463,7 @@ class DrawerShutdownReceiptTest {
         assertEquals(Map.of("7:3", 10), rows(), "The real JDBC transaction must roll back all writes");
         assertEquals(2, DataStorage.getPendingAmountChangeCount());
         assertFalse(source.isQuarantined(), "A verified rollback keeps the existing retry policy");
+        assertFalse(DataSource.isGameplayQuarantined());
         sql("DROP TRIGGER reject_test_update;");
         DataStorage.saveAmountChange();
         assertTrue(queue.awaitDrained(5_000));
@@ -498,6 +499,7 @@ class DrawerShutdownReceiptTest {
         DataStorage.saveAmountChange();
         assertTrue(queue.awaitDrained(5_000));
         assertTrue(source.isQuarantined());
+        assertTrue(DataSource.isGameplayQuarantined());
         assertFalse(source.isOpen());
         assertFalse(real.getAutoCommit());
         assertEquals("save-failed", DataStorage.getLastSaveStatus());
@@ -520,6 +522,7 @@ class DrawerShutdownReceiptTest {
         sql("DROP TRIGGER reject_test_update;");
         reopenAndReplay();
         assertFalse(source.isQuarantined());
+        assertFalse(DataSource.isGameplayQuarantined());
         assertEquals(Map.of("7:3", 17, "7:4", 20), rows());
     }
 

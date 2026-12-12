@@ -448,6 +448,16 @@ public final class DataSource implements AutoCloseable {
         return runtimeTransaction.isQuarantined();
     }
 
+    /**
+     * Read-only gameplay admission for a currently owned drawer database.
+     * Never probes JDBC from a gameplay thread. A missing owner is handled by
+     * the existing startup/lifecycle checks, not treated as an SQL fault.
+     */
+    public static boolean isGameplayQuarantined() {
+        DataSource source = Networks.getDataSource();
+        return source != null && source.isQuarantined();
+    }
+
     private void requireIdentityAdmission() {
         if (isQuarantined()) {
             throw new IllegalStateException("Networks drawer database is quarantined; restart required");

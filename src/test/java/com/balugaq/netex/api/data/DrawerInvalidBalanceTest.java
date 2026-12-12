@@ -5,6 +5,7 @@ import com.balugaq.netex.api.enums.StorageUnitType;
 import com.balugaq.netex.utils.Lang;
 import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.implementation.machines.unit.NetworksDrawer;
+import com.ytdd9527.networksexpansion.utils.databases.DataSource;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.network.stackcaches.ItemRequest;
@@ -18,6 +19,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -38,12 +40,13 @@ class DrawerInvalidBalanceTest {
     private final List<MockedStatic<?>> mocks = new ArrayList<>();
     private final Location location = new Location(null, 14, 64, 14);
     private MockedStatic<DataStorage> persistence;
+    private MockedStatic<Networks> networks;
     private ItemStack template;
 
     @BeforeEach
     void setUp() throws Exception {
         MockBukkit.mock();
-        var networks = keep(mockStatic(Networks.class));
+        networks = keep(mockStatic(Networks.class));
         var integrations = keep(mockStatic(SupportedPluginManager.class));
         Networks plugin = mock(Networks.class);
         ConfigManager config = mock(ConfigManager.class);
@@ -138,6 +141,88 @@ class DrawerInvalidBalanceTest {
         assertEquals(expectedRemainder, incoming.getAmount());
         if (original < 256) persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 256));
         else persistence.verifyNoInteractions();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void quarantinedCacheRejectsEveryNewTransferWithoutVoidingInput(boolean voidExcess) throws Exception {
+        StorageUnitData drawer = drawer(16);
+        if (voidExcess) voidExcesses().add(location);
+        ItemContainer stored = drawer.getStoredItemsMap().get(3);
+        ItemStack incoming = template.asQuantity(13);
+        ItemStack before = incoming.clone();
+        {
+            DataSource source = mock(DataSource.class);
+            networks.when(Networks::getDataSource).thenReturn(source);
+            when(source.isQuarantined()).thenReturn(true);
+            drawer.depositItemStack0(location, incoming, false);
+            assertEquals(0, drawer.addStoredItem0(location, incoming, 13, false, false));
+            assertNull(drawer.requestItem0(location, new ItemRequest(template.clone(), 3), false));
+            assertEquals(0, drawer.depositFromVerifiedSource(location, stored, incoming, 13,
+                (amount, unchanged) -> { fail("Quarantine must not call a physical debit"); return false; }));
+            assertEquals(0, drawer.depositFromVerifiedSource(location, incoming, false, false,
+                (amount, unchanged) -> { fail("Quarantine must not call a physical debit"); return false; }));
+            assertEquals(0, drawer.withdrawToVerifiedDestination(location, stored, 3, false,
+                (offered, unchanged) -> { fail("Quarantine must not call a physical credit"); return 0; }));
+            assertEquals(before, incoming);
+            assertEquals(16, stored.getAmount());
+            assertSame(stored, drawer.getStoredItemsMap().get(3));
+            persistence.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    void quarantineInsideVerifiedDepositCompletesOnlyAdmittedReceipt() {
+        StorageUnitData drawer = drawer(16);
+        ItemContainer stored = drawer.getStoredItemsMap().get(3);
+        ItemStack incoming = template.asQuantity(13);
+        {
+            DataSource source = mock(DataSource.class);
+            networks.when(Networks::getDataSource).thenReturn(source);
+            var fault = new java.util.concurrent.atomic.AtomicBoolean();
+            when(source.isQuarantined()).thenAnswer(call -> fault.get());
+            int consumed = drawer.depositFromVerifiedSource(location, stored, incoming, 13,
+                (amount, unchanged) -> {
+                    assertTrue(unchanged.getAsBoolean());
+                    assertEquals(13, amount);
+                    fault.set(true);
+                    return true;
+                });
+            assertEquals(13, consumed);
+            assertEquals(29, stored.getAmount());
+            assertFalse(drawer.hasUnverifiedSourceTransfer());
+            assertEquals(0, drawer.depositFromVerifiedSource(location, stored, incoming, 13,
+                (amount, unchanged) -> { fail("New deposit must be refused"); return false; }));
+            persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 29));
+            persistence.verifyNoMoreInteractions();
+        }
+    }
+
+    @Test
+    void quarantineInsideVerifiedWithdrawalCompletesOnlyAdmittedReceipt() {
+        StorageUnitData drawer = drawer(16);
+        ItemContainer stored = drawer.getStoredItemsMap().get(3);
+        {
+            DataSource source = mock(DataSource.class);
+            networks.when(Networks::getDataSource).thenReturn(source);
+            var fault = new java.util.concurrent.atomic.AtomicBoolean();
+            when(source.isQuarantined()).thenAnswer(call -> fault.get());
+            int credited = drawer.withdrawToVerifiedDestination(location, stored, 16, true,
+                (offered, unchanged) -> {
+                    assertTrue(unchanged.getAsBoolean());
+                    assertEquals(16, offered.getAmount());
+                    fault.set(true);
+                    return 16;
+                });
+            assertEquals(16, credited);
+            assertEquals(0, stored.getAmount());
+            assertSame(stored, drawer.getStoredItemsMap().get(3));
+            assertFalse(drawer.hasUnverifiedSourceTransfer());
+            assertEquals(0, drawer.withdrawToVerifiedDestination(location, stored, 1, false,
+                (offered, unchanged) -> { fail("New withdrawal must be refused"); return 0; }));
+            persistence.verify(() -> DataStorage.setStoredAmount(7, 3, 0));
+            persistence.verifyNoMoreInteractions();
+        }
     }
 
     private StorageUnitData drawer(int amount) {
