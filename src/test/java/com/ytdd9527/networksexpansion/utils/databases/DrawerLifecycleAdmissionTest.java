@@ -110,6 +110,72 @@ class DrawerLifecycleAdmissionTest {
         verify(source, never()).updateContainer(anyInt(), anyString(), anyString());
     }
 
+    @Test
+    void queuedIdLookupCannotReplaceOwnerHydratedByEarlierLocationRestore() throws Exception {
+        QueryQueue queue = mock(QueryQueue.class);
+        networks.when(Networks::getQueryQueue).thenReturn(queue);
+        var tasks = new java.util.ArrayList<QueuedTask>();
+        doAnswer(call -> { tasks.add(call.getArgument(0)); return null; }).when(queue).scheduleQuery(any());
+        StorageUnitData owner = new StorageUnitData(7, mock(OfflinePlayer.class), StorageUnitType.TINY,
+            true, before.clone(), new ConcurrentHashMap<>());
+        StorageUnitData stale = new StorageUnitData(7, mock(OfflinePlayer.class), StorageUnitType.TINY,
+            true, before.clone(), new ConcurrentHashMap<>());
+        when(source.getIdFromLocation(before)).thenReturn(7);
+        when(source.getStorageData(7)).thenReturn(owner, stale);
+        DataStorage.restoreFromLocation(before, ignored -> fail("No Bukkit callback in this fixture"));
+        DataStorage.requestStorageData(7);
+        assertEquals(2, tasks.size());
+        assertTrue(tasks.get(0).execute());
+        assertSame(owner, DataStorage.getCachedStorageData(7).orElseThrow());
+        owner.setPlaced(false);
+        assertFalse(tasks.get(1).execute());
+        assertSame(owner, DataStorage.getCachedStorageData(7).orElseThrow());
+        assertFalse(owner.isPlaced());
+        verify(source, times(1)).getStorageData(7);
+        verify(source, times(1)).updateContainer(7, "IsPlaced", "0");
+    }
+
+    @Test
+    void delayedLookupCannotOverwriteOwnerPublishedDuringRead() throws Exception {
+        QueryQueue queue = mock(QueryQueue.class);
+        networks.when(Networks::getQueryQueue).thenReturn(queue);
+        var tasks = new java.util.ArrayList<QueuedTask>();
+        doAnswer(call -> { tasks.add(call.getArgument(0)); return null; }).when(queue).scheduleQuery(any());
+        StorageUnitData stale = new StorageUnitData(7, mock(OfflinePlayer.class), StorageUnitType.TINY,
+            true, before.clone(), new ConcurrentHashMap<>());
+        var published = new java.util.concurrent.atomic.AtomicReference<StorageUnitData>();
+        when(source.getStorageData(7)).thenAnswer(call -> {
+            published.set(installOwner(7));
+            return stale;
+        });
+        DataStorage.requestStorageData(7);
+        assertEquals(1, tasks.size());
+        assertFalse(tasks.get(0).execute());
+        assertSame(published.get(), DataStorage.getCachedStorageData(7).orElseThrow());
+        assertTrue(DataStorage.isContainerLoaded(7));
+    }
+
+    @Test
+    void failedLookupAllowsRetryWithoutPublishingMissingRow() throws Exception {
+        QueryQueue queue = mock(QueryQueue.class);
+        networks.when(Networks::getQueryQueue).thenReturn(queue);
+        var tasks = new java.util.ArrayList<QueuedTask>();
+        doAnswer(call -> { tasks.add(call.getArgument(0)); return null; }).when(queue).scheduleQuery(any());
+        when(source.getStorageData(7)).thenThrow(new IllegalStateException("injected read failure"))
+            .thenReturn(null);
+        DataStorage.requestStorageData(7);
+        assertThrows(IllegalStateException.class, () -> tasks.get(0).execute());
+        assertFalse(DataStorage.isContainerLoaded(7));
+        DataStorage.requestStorageData(7);
+        assertEquals(2, tasks.size());
+        assertFalse(tasks.get(1).execute());
+        assertTrue(DataStorage.isContainerLoaded(7));
+        assertTrue(DataStorage.getCachedStorageData(7).isEmpty());
+        DataStorage.requestStorageData(7);
+        assertEquals(2, tasks.size());
+        verify(source, times(2)).getStorageData(7);
+    }
+
     private void requestChanges(int id) {
         DataStorage.setContainerStatus(id, false);
         DataStorage.setContainerSizeType(id, StorageUnitType.MINI);

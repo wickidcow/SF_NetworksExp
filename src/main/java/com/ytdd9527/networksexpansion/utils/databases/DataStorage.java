@@ -506,9 +506,14 @@ public final class DataStorage {
     }
 
     private static void loadContainer(int id) {
+        // A location restore can finish ahead of a previously queued ID lookup.
+        // Never replace its live owner (or completed missing-row result) with stale SQL.
+        if (STATE.get(id) == LoadState.LOADED) {
+            return;
+        }
         try {
             StorageUnitData data = dataSource().getStorageData(id);
-            CACHE.put(id, Optional.ofNullable(data));
+            CACHE.putIfAbsent(id, Optional.ofNullable(data));
             // A missing row is still a completed lookup. Older builds left it permanently loading.
             STATE.put(id, LoadState.LOADED);
         } catch (RuntimeException exception) {
