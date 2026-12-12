@@ -568,56 +568,50 @@ public final class DataSource implements AutoCloseable {
     }
 
     private void createTable() throws SQLException {
-        boolean previousAutoCommit = connection.getAutoCommit();
-        connection.setAutoCommit(false);
-        try (Statement statement = connection.createStatement()) {
-            statement.execute(DataTables.CONTAINER_CREATION);
-            statement.execute(DataTables.ITEM_STACK_CREATION);
-            statement.execute(DataTables.ITEM_STORED_CREATION);
-            statement.execute(DataTables.ENVIRONMENT_CREATION);
+        DrawerStartupTransaction.execute(connection, () -> {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(DataTables.CONTAINER_CREATION);
+                statement.execute(DataTables.ITEM_STACK_CREATION);
+                statement.execute(DataTables.ITEM_STORED_CREATION);
+                statement.execute(DataTables.ENVIRONMENT_CREATION);
 
-            // A pre-existing index does not establish that its textual keys or amounts
-            // can be represented by the runtime. Validate both indexed and legacy rows.
-            // Preserve canonical orphan references: initCounters reserves their IDs.
-            try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM main.ItemStored WHERE "
-                + invalidFoldField("ContainerID") + " OR " + invalidFoldField("ItemID")
-                + " OR " + invalidFoldField("Amount") + " LIMIT 1;")) {
-                if (invalid.next()) {
-                    throw new SQLException("Invalid legacy Networks stock identity or amount; original rows retained");
+                // A pre-existing index does not establish that its textual keys or amounts
+                // can be represented by the runtime. Validate both indexed and legacy rows.
+                // Preserve canonical orphan references: initCounters reserves their IDs.
+                try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM main.ItemStored WHERE "
+                    + invalidFoldField("ContainerID") + " OR " + invalidFoldField("ItemID")
+                    + " OR " + invalidFoldField("Amount") + " LIMIT 1;")) {
+                    if (invalid.next()) {
+                        throw new SQLException("Invalid legacy Networks stock identity or amount; original rows retained");
+                    }
                 }
-            }
-            try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM main.Container WHERE "
-                + invalidFoldField("ContainerID") + " LIMIT 1;")) {
-                if (invalid.next()) {
-                    throw new SQLException("Invalid Networks container identity; original rows retained");
+                try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM main.Container WHERE "
+                    + invalidFoldField("ContainerID") + " LIMIT 1;")) {
+                    if (invalid.next()) {
+                        throw new SQLException("Invalid Networks container identity; original rows retained");
+                    }
                 }
-            }
 
-            if (!DrawerStockIndexGuard.exists(connection)) {
-                // Older Networks builds could write duplicate rows for one container/item pair.
-                // Merge them transactionally before adding the uniqueness guarantee.
-                // SQLite SUM can exceed the runtime int range.
-                DrawerLegacyStockFold.fold(connection);
-            } else {
-                // A correct unique index cannot prevent triggers or cascades from
-                // changing another owner's stock during ordinary writes.
-                DrawerLegacyStockFold.requireKnownSchema(connection);
-            }
+                if (!DrawerStockIndexGuard.exists(connection)) {
+                    // Older Networks builds could write duplicate rows for one container/item pair.
+                    // Merge them transactionally before adding the uniqueness guarantee.
+                    // SQLite SUM can exceed the runtime int range.
+                    DrawerLegacyStockFold.fold(connection);
+                } else {
+                    // A correct unique index cannot prevent triggers or cascades from
+                    // changing another owner's stock during ordinary writes.
+                    DrawerLegacyStockFold.requireKnownSchema(connection);
+                }
 
-            statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS main." + DataTables.ITEM_STORED_UNIQUE_INDEX
-                + " ON " + DataTables.ITEM_STORED + " (ContainerID, ItemID);");
-            if (!DrawerStockIndexGuard.exists(connection)) {
-                throw new SQLException("Missing Networks stock uniqueness index after creation");
+                statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS main." + DataTables.ITEM_STORED_UNIQUE_INDEX
+                    + " ON " + DataTables.ITEM_STORED + " (ContainerID, ItemID);");
+                if (!DrawerStockIndexGuard.exists(connection)) {
+                    throw new SQLException("Missing Networks stock uniqueness index after creation");
+                }
+                statement.execute("CREATE INDEX IF NOT EXISTS " + DataTables.CONTAINER_LOCATION_INDEX
+                    + " ON " + DataTables.CONTAINER + " (IsPlaced, LastLocation);");
             }
-            statement.execute("CREATE INDEX IF NOT EXISTS " + DataTables.CONTAINER_LOCATION_INDEX
-                + " ON " + DataTables.CONTAINER + " (IsPlaced, LastLocation);");
-            connection.commit();
-        } catch (SQLException exception) {
-            connection.rollback();
-            throw exception;
-        } finally {
-            connection.setAutoCommit(previousAutoCommit);
-        }
+        });
     }
 
     private static String invalidFoldField(String column) {
