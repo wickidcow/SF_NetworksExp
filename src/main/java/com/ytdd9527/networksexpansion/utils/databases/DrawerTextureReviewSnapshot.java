@@ -38,8 +38,22 @@ final class DrawerTextureReviewSnapshot {
     static DrawerTextureReviewSnapshot capture(DrawerTextureTransaction.ConnectionFactory factory,
             DrawerDatabaseLease lease, BooleanSupplier grant, Path database, String authorization)
         throws SQLException, IOException {
+        return capture(factory, lease, grant, database, authorization, false, null, List.of());
+    }
+
+    /** Every new batch must preserve the original whole ledger, normalizing only previously committed templates. */
+    static DrawerTextureReviewSnapshot capturePass(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, BooleanSupplier grant, Path database, String authorization,
+            String baseline, List<DrawerTextureRowUpdate.Change> completed) throws SQLException, IOException {
+        return capture(factory, lease, grant, database, authorization, true, baseline, List.copyOf(completed));
+    }
+
+    private static DrawerTextureReviewSnapshot capture(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, BooleanSupplier grant, Path database, String authorization,
+            boolean pass, String baseline, List<DrawerTextureRowUpdate.Change> completed) throws SQLException, IOException {
         Objects.requireNonNull(lease);
         Objects.requireNonNull(grant);
+        if (pass && baseline == null && !completed.isEmpty()) throw new IOException("Missing original drawer ledger fingerprint");
         if (authorization == null || !authorization.matches("[0-9a-f]{64}")) {
             throw new IOException("Missing numeric drawer pass authorization");
         }
@@ -51,7 +65,11 @@ final class DrawerTextureReviewSnapshot {
             connection.setAutoCommit(false);
             try {
                 if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
+                if (pass) DrawerTextureStartupGuard.requireClear(db.getParent());
                 admit(connection, db);
+                if (pass && baseline != null && !baseline.equals(DrawerTextureReceipt.snapshot(connection, completed))) {
+                    throw new SQLException("Drawer ledger changed between committed batches");
+                }
                 String fingerprint = DrawerTextureReceipt.snapshot(connection, List.of());
                 Map<Integer, String> templates = new LinkedHashMap<>();
                 try (var sql = connection.createStatement(); var rows = sql.executeQuery(
@@ -65,10 +83,18 @@ final class DrawerTextureReviewSnapshot {
                         }
                     }
                 }
+                if (pass) {
+                    for (var change : completed) {
+                        if (!change.after().equals(templates.get(Integer.valueOf(change.id())))) {
+                            throw new SQLException("Previously committed drawer template changed: " + change.id());
+                        }
+                    }
+                    DrawerTextureStartupGuard.requireClear(db.getParent());
+                }
                 if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
                 connection.rollback();
                 return new DrawerTextureReviewSnapshot(db, binding, lease, grant, authorization, fingerprint, templates);
-            } catch (SQLException | RuntimeException | Error failure) {
+            } catch (SQLException | IOException | RuntimeException | Error failure) {
                 try {
                     connection.rollback();
                 } catch (SQLException | RuntimeException | Error rollback) {
@@ -87,6 +113,7 @@ final class DrawerTextureReviewSnapshot {
     Map<Integer, String> templates() { return templates; }
     long templateBytes() { return templateBytes; }
     Path database() { return database; }
+    String fingerprint() { return fingerprint; }
     String authorization() { return authorization; }
     boolean authorized() { return grant.getAsBoolean(); }
     boolean matchesGrant(DrawerTextureCoreBridge.Grant actual) {
