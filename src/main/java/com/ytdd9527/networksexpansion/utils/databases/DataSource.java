@@ -454,6 +454,21 @@ public final class DataSource implements AutoCloseable {
         return source != null && source.isQuarantined();
     }
 
+    /**
+     * Strict admission for expansion drawer callbacks only. Their private
+     * database may own previously placed stock even when no live DataSource
+     * has been published yet. A null owner therefore means NOT ready, never
+     * permission to place, break, hydrate or move drawer items.
+     *
+     * <p>Do not use this for original Networks features: when Networks
+     * Expansion is intentionally disabled, the normal DataSource is absent.
+     * No SQL, Bukkit lookup or filesystem access occurs in this hot-path test.
+     */
+    public static boolean isDrawerStorageUnavailable() {
+        DataSource source = Networks.getDataSource();
+        return source == null || source.isQuarantined();
+    }
+
     private void requireIdentityAdmission() {
         if (isQuarantined()) {
             throw new IllegalStateException("Networks drawer database is quarantined; restart required");

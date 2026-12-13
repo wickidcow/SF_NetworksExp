@@ -122,6 +122,10 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
 
             @Override
             public void newInstance(@NotNull BlockMenu menu, @NotNull Block b) {
+                if (DataSource.isDrawerStorageUnavailable()) {
+                    menu.lock();
+                    return;
+                }
                 Location l = b.getLocation();
                 requestData(l, getContainerId(l));
                 // Restore mode
@@ -181,9 +185,10 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
 
             @Override
             public boolean canOpen(@NotNull Block b, @NotNull Player p) {
-                return p.hasPermission("slimefun.inventory.bypass")
+                return !DataSource.isDrawerStorageUnavailable()
+                    && (p.hasPermission("slimefun.inventory.bypass")
                     || (canUse(p, false)
-                    && Slimefun.getProtectionManager().hasPermission(p, b, Interaction.INTERACT_BLOCK));
+                    && Slimefun.getProtectionManager().hasPermission(p, b, Interaction.INTERACT_BLOCK)));
             }
 
             @Override
@@ -192,7 +197,9 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
             }
 
             public boolean supportsVirtualItemTransport(@NotNull DirtyChestMenu menu) {
-                return menu instanceof BlockMenu blockMenu && getStorageData(blockMenu.getLocation()) != null;
+                return !DataSource.isDrawerStorageUnavailable()
+                    && menu instanceof BlockMenu blockMenu
+                    && getStorageData(blockMenu.getLocation()) != null;
             }
 
             @Nullable
@@ -251,6 +258,11 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     @Nullable
     private static ItemStack insertCargoItem0(
         @NotNull Location location, @NotNull ItemStack item, boolean rollback) {
+        // On refusal keep the entire input with the caller, including rollback
+        // items. A missing database is never an empty or successful deposit.
+        if (DataSource.isDrawerStorageUnavailable()) {
+            return item.clone();
+        }
         if (item.getType().isAir() || item.getAmount() <= 0) {
             return null;
         }
@@ -283,6 +295,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
         @NotNull Location location,
         @Nullable ItemStack template,
         @NotNull Predicate<ItemStack> filter) {
+        if (DataSource.isDrawerStorageUnavailable()) return null;
         final StorageUnitData data = storages.get(location);
         if (data == null) {
             requestData(location, getContainerId(location));
@@ -359,6 +372,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     public static void update(@NotNull Location l, boolean force) {
+        if (DataSource.isDrawerStorageUnavailable()) return;
         BlockMenu menu = StorageCacheUtils.getMenu(l);
         if (menu != null && (force || menu.hasViewer())) {
 
@@ -551,7 +565,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     public static void requestData(@NotNull Location l, int id) {
-        if (DataSource.isGameplayQuarantined() || id == -1) return;
+        if (DataSource.isDrawerStorageUnavailable() || id == -1) return;
         if (DataStorage.isContainerLoaded(id)) {
             DataStorage.getCachedStorageData(id).ifPresent(data -> storages.put(l, data));
         } else {
@@ -568,7 +582,9 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
             && storages.get(l) == data;
         for (int s : DISPLAY_SLOTS) {
             blockMenu.addMenuClickHandler(s, (player, slot, clickItem, action) -> {
-                if (!attached.getAsBoolean() || data.hasUnverifiedSourceTransfer()) return false;
+                if (DataSource.isDrawerStorageUnavailable()
+                    || !attached.getAsBoolean()
+                    || data.hasUnverifiedSourceTransfer()) return false;
                 try {
                     final ItemStack itemOnCursor = player.getItemOnCursor();
                     if (itemOnCursor != null && !itemOnCursor.getType().isAir()
@@ -640,7 +656,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     private static boolean canChangeDrawerMode(@NotNull BlockMenu menu, @NotNull Location location) {
-        if (DataSource.isGameplayQuarantined() || StorageCacheUtils.getMenu(location) != menu) {
+        if (DataSource.isDrawerStorageUnavailable() || StorageCacheUtils.getMenu(location) != menu) {
             return false;
         }
         StorageUnitData data = storages.get(location);
@@ -859,6 +875,12 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
     }
 
     public void onPlace(@NotNull BlockPlaceEvent e) {
+        // A missing or quarantined drawer database must not turn placement into
+        // a new persisted owner or a physical display, even during bootstrap.
+        if (DataSource.isDrawerStorageUnavailable()) {
+            e.setCancelled(true);
+            return;
+        }
         Location l = e.getBlock().getLocation();
         ItemStack itemInHand = e.getItemInHand();
         Player p = e.getPlayer();
@@ -954,7 +976,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
         // Refuse before removing the display, dropping menu contents, or
         // detaching the bound storage identity. An uncertain SQL transaction
         // cannot safely accept a new placement-state write.
-        if (DataSource.isGameplayQuarantined()) {
+        if (DataSource.isDrawerStorageUnavailable()) {
             e.setCancelled(true);
             return;
         }
@@ -1039,7 +1061,7 @@ public class NetworksDrawer extends SpecialSlimefunItem implements DistinctiveIt
         // No new background storage mutation or hydration request while the
         // database owner is quarantined. Already-admitted transfers finish
         // their own receipts through StorageUnitData, not this ticker.
-        if (DataSource.isGameplayQuarantined()) {
+        if (DataSource.isDrawerStorageUnavailable()) {
             return;
         }
         Location l = block.getLocation();
