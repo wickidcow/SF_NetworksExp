@@ -21,10 +21,10 @@ import org.bukkit.Bukkit;
  * generation is permanently ineligible for normal runtime; after core retires
  * its exact drawer receipt the operator must fully restart the server.
  *
- * <p>An exact same-grant active receipt is classified as ALL_BEFORE or
- * ALL_AFTER and independently archived with no SQL replay before a new pass.
- * Ambiguous, foreign, mixed, or temporary interrupted receipts remain blocked
- * for explicit recovery. Stopped-server backups are mandatory before upgrade.
+ * <p>Known exact active and interrupted temporary receipt shapes are
+ * independently reclassified against SQL and safely archived with no replay
+ * before a new pass. Unrecognized/mixed/foreign/changed receipts remain
+ * blocked; stopped-server backups are mandatory before upgrade.
  */
 public final class DrawerMaintenanceCoordinator {
     private final Networks owner;

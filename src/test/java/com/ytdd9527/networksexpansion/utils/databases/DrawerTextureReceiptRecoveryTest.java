@@ -457,4 +457,124 @@ class DrawerTextureReceiptRecoveryTest {
             assertArrayEquals(original, Files.readAllBytes(receipt(db)));
         }
     }
+
+    private Path resolvedArchive(Path db, byte[] original) throws Exception {
+        String digest = java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256").digest(original));
+        return receipt(db).resolveSibling(DrawerTextureReceipt.FILE_NAME + ".resolved-" + digest);
+    }
+
+    @Test void maintenanceAutomaticallyRecoversBeforePublicationMarkerOnlyWithoutSqlReplay() throws Exception {
+        Path db = seed("auto-marker-before", false);
+        byte[] evidence = Files.readAllBytes(receipt(db));
+        List<String> amounts = stock(db), items = templates(db);
+        Files.move(receipt(db), marker(db));
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertTrue(DrawerMaintenanceRecovery.reconcileActive(
+                () -> open(db), lease, () -> true, db, AUTHORIZATION));
+            assertFalse(DrawerMaintenanceRecovery.reconcileActive(
+                () -> open(db), lease, () -> true, db, AUTHORIZATION));
+        }
+        assertArrayEquals(evidence, Files.readAllBytes(resolvedArchive(db, evidence)));
+        assertFalse(Files.exists(receipt(db)));
+        assertFalse(Files.exists(marker(db)));
+        assertEquals(amounts, stock(db));
+        assertEquals(items, templates(db));
+    }
+
+    @Test void maintenanceAutomaticallyRecoversHardlinkedBeforePublicationWithoutSqlReplay() throws Exception {
+        Path db = seed("auto-linked-before", false);
+        byte[] evidence = Files.readAllBytes(receipt(db));
+        List<String> amounts = stock(db), items = templates(db);
+        Files.createLink(marker(db), receipt(db));
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertTrue(DrawerMaintenanceRecovery.reconcileActive(
+                () -> open(db), lease, () -> true, db, AUTHORIZATION));
+        }
+        assertArrayEquals(evidence, Files.readAllBytes(resolvedArchive(db, evidence)));
+        assertFalse(Files.exists(receipt(db)));
+        assertFalse(Files.exists(marker(db)));
+        assertEquals(amounts, stock(db));
+        assertEquals(items, templates(db));
+    }
+
+    @Test void maintenanceRecoversCommittedMarkerOnlyOnlyWithExactExistingArchive() throws Exception {
+        Path db = seed("auto-marker-after", true);
+        byte[] evidence = Files.readAllBytes(receipt(db));
+        List<String> amounts = stock(db), items = templates(db);
+        Path archive = interruptedArchive(db, evidence);
+        Files.move(receipt(db), marker(db));
+        Files.write(archive, evidence);
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertTrue(DrawerMaintenanceRecovery.reconcileActive(
+                () -> open(db), lease, () -> true, db, AUTHORIZATION));
+        }
+        assertArrayEquals(evidence, Files.readAllBytes(archive));
+        assertFalse(Files.exists(receipt(db)));
+        assertFalse(Files.exists(marker(db)));
+        assertEquals(amounts, stock(db));
+        assertEquals(items, templates(db));
+    }
+
+    @Test void maintenanceRecoversCommittedIndependentActiveAndMarkerWithoutReplay() throws Exception {
+        Path db = seed("auto-active-after", true);
+        byte[] evidence = Files.readAllBytes(receipt(db));
+        List<String> amounts = stock(db), items = templates(db);
+        Files.copy(receipt(db), marker(db));
+        Path archive = interruptedArchive(db, evidence);
+        assertFalse(Files.exists(archive));
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertTrue(DrawerMaintenanceRecovery.reconcileActive(
+                () -> open(db), lease, () -> true, db, AUTHORIZATION));
+        }
+        assertArrayEquals(evidence, Files.readAllBytes(archive));
+        assertFalse(Files.exists(receipt(db)));
+        assertFalse(Files.exists(marker(db)));
+        assertEquals(amounts, stock(db));
+        assertEquals(items, templates(db));
+    }
+
+    @Test void ambiguousOrInvertedMarkerShapesPreservePrivateReceiptsAndStock() throws Exception {
+        for (String kind : List.of("after-without-archive", "before-independent", "changed-balance")) {
+            boolean commit = !kind.equals("before-independent");
+            Path db = seed("auto-refusal-" + kind, commit);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            if (kind.equals("after-without-archive")) Files.move(receipt(db), marker(db));
+            else Files.copy(receipt(db), marker(db));
+            if (kind.equals("changed-balance")) {
+                try (var connection = open(db); var sql = connection.createStatement()) {
+                    sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+                }
+            }
+            List<String> amounts = stock(db), items = templates(db);
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertThrows(SQLException.class, () -> DrawerMaintenanceRecovery.reconcileActive(
+                    () -> open(db), lease, () -> true, db, AUTHORIZATION));
+            }
+            if (!kind.equals("after-without-archive")) {
+                assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+            } else assertFalse(Files.exists(receipt(db)));
+            assertArrayEquals(evidence, Files.readAllBytes(marker(db)));
+            assertEquals(amounts, stock(db));
+            assertEquals(items, templates(db));
+            assertThrows(SQLException.class, () -> DrawerTextureStartupGuard.requireClear(db.getParent()));
+        }
+    }
+
+    @Test void revokedMaintenanceGenerationCannotOpenSqlOrRetireAnInterruptedMarker() throws Exception {
+        Path db = seed("auto-owner-lost", false);
+        byte[] evidence = Files.readAllBytes(receipt(db));
+        Files.createLink(marker(db), receipt(db));
+        AtomicInteger opens = new AtomicInteger();
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertThrows(SQLException.class, () -> DrawerMaintenanceRecovery.reconcileActive(() -> {
+                opens.incrementAndGet();
+                return open(db);
+            }, lease, () -> false, db, AUTHORIZATION));
+        }
+        assertEquals(0, opens.get());
+        assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+        assertArrayEquals(evidence, Files.readAllBytes(marker(db)));
+        assertThrows(SQLException.class, () -> DrawerTextureStartupGuard.requireClear(db.getParent()));
+    }
 }
