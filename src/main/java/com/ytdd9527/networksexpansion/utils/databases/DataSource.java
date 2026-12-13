@@ -50,6 +50,10 @@ public final class DataSource implements AutoCloseable {
     private final @NotNull Map<String, String> environment = new ConcurrentHashMap<>();
     private Connection connection;
     private final DrawerRuntimeTransaction runtimeTransaction = new DrawerRuntimeTransaction();
+    // True only after the exact database, template journal and counters have loaded.
+    // Retired before stopping addon callbacks or attempting JDBC close. Never restore
+    // this flag on the same instance following an uncertain close.
+    private volatile boolean drawerRuntimeReady;
     private DrawerDatabaseLease databaseLease;
     private int nextContainerId;
     private int nextItemId;
@@ -79,6 +83,7 @@ public final class DataSource implements AutoCloseable {
             loadItemMap();
             loadEnvironment();
             initCounters();
+            drawerRuntimeReady = true;
         } catch (ClassNotFoundException | SQLException | RuntimeException | LinkageError exception) {
             close();
             throw exception;
@@ -466,7 +471,17 @@ public final class DataSource implements AutoCloseable {
      */
     public static boolean isDrawerStorageUnavailable() {
         DataSource source = Networks.getDataSource();
-        return source == null || source.isQuarantined();
+        return source == null || !source.isDrawerRuntimeReady() || source.isQuarantined();
+    }
+
+    /** Pure volatile readiness observation. Never open JDBC from a place/tick/cargo callback. */
+    public boolean isDrawerRuntimeReady() {
+        return drawerRuntimeReady;
+    }
+
+    /** Retire gameplay first; the existing worker still owns all already-submitted writes. */
+    public void retireDrawerGameplayAdmission() {
+        drawerRuntimeReady = false;
     }
 
     private void requireIdentityAdmission() {
@@ -488,6 +503,7 @@ public final class DataSource implements AutoCloseable {
 
     @Override
     public synchronized void close() {
+        retireDrawerGameplayAdmission();
         if (connection != null) {
             try {
                 connection.close();

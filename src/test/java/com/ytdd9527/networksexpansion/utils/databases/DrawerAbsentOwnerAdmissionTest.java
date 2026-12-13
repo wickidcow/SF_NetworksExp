@@ -30,12 +30,49 @@ class DrawerAbsentOwnerAdmissionTest {
         try (MockedStatic<Networks> networks = mockStatic(Networks.class)) {
             networks.when(Networks::getDataSource).thenReturn(source);
             when(source.isQuarantined()).thenReturn(false);
+            when(source.isDrawerRuntimeReady()).thenReturn(true);
             assertFalse(DataSource.isDrawerStorageUnavailable());
             assertFalse(DataSource.isGameplayQuarantined());
             when(source.isQuarantined()).thenReturn(true);
             assertTrue(DataSource.isDrawerStorageUnavailable());
             assertTrue(DataSource.isGameplayQuarantined());
         }
+    }
+
+    @Test
+    void unpublishedOrRetiredDatabaseIsNeverAHealthyDrawerOwner() {
+        DataSource source = mock(DataSource.class);
+        try (MockedStatic<Networks> networks = mockStatic(Networks.class)) {
+            networks.when(Networks::getDataSource).thenReturn(source);
+            when(source.isQuarantined()).thenReturn(false);
+            when(source.isDrawerRuntimeReady()).thenReturn(false);
+            assertTrue(DataSource.isDrawerStorageUnavailable());
+            assertFalse(DataSource.isGameplayQuarantined(),
+                "Original Networks features must not inherit expansion-only readiness");
+            when(source.isDrawerRuntimeReady()).thenReturn(true);
+            assertFalse(DataSource.isDrawerStorageUnavailable());
+            when(source.isDrawerRuntimeReady()).thenReturn(false);
+            assertTrue(DataSource.isDrawerStorageUnavailable());
+        }
+    }
+
+    @Test
+    void shutdownAndFailureRetireDrawerAdmissionBeforeCallbacksOrPluginDisable() throws IOException {
+        String addon = Files.readString(Path.of("src/main/java/io/github/sefiraat/networks/Networks.java"));
+        String disable = section(addon, "public void onDisable()", "private void failStartup(");
+        assertTrue(disable.indexOf("owned.retireDrawerGameplayAdmission()")
+            < disable.indexOf("LegacyDoctorBridge.unregister(this)"));
+        assertTrue(disable.indexOf("owned.retireDrawerGameplayAdmission()")
+            < disable.indexOf("queryQueue.shutdown(timeoutMillis)"));
+        String failed = section(addon, "private void failStartup(", "private void loadLanguage(");
+        assertTrue(failed.indexOf("owned.retireDrawerGameplayAdmission()")
+            < failed.indexOf("disablePlugin(this)"));
+        String sql = Files.readString(Path.of(
+            "src/main/java/com/ytdd9527/networksexpansion/utils/databases/DataSource.java"));
+        assertTrue(section(sql, "public synchronized void close()", "private void connect(")
+            .contains("retireDrawerGameplayAdmission();"));
+        assertTrue(sql.indexOf("drawerRuntimeReady = true;") > sql.indexOf("initCounters();"),
+            "Only a fully initialized private SQLite database may admit gameplay");
     }
 
     @Test

@@ -206,6 +206,10 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onDisable() {
+        // Seal new expansion-drawer events before ticker shutdown and before
+        // draining the query queue; already claimed writer receipts still settle.
+        DataSource owned = dataSource;
+        if (owned != null) owned.retireDrawerGameplayAdmission();
         LegacyDoctorBridge.unregister(this);
         NetworkObject.stopSharedTicker();
 
@@ -305,6 +309,8 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     }
 
     private void failStartup(@NotNull Throwable throwable) {
+        DataSource owned = dataSource;
+        if (owned != null) owned.retireDrawerGameplayAdmission();
         getLogger().log(
             Level.SEVERE,
             "Networks failed during " + startupStage + ". The plugin is disabling and will preserve existing world/data formats.",
