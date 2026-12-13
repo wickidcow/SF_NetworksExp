@@ -41,15 +41,20 @@ final class DrawerTextureMaintenanceRun {
             }
             Path db = database.toAbsolutePath().normalize();
             var binding = DrawerDatabasePath.capture(db);
-            BooleanSupplier startupOwned = () -> !Thread.currentThread().isInterrupted()
-                && lifecycleCurrent.getAsBoolean() && lease.owns(db.getParent()) && binding.isCurrent();
+            // Capture the owning worker once. Primary-thread review callbacks
+            // must not substitute their own interrupt state for the SQL worker.
+            Thread worker = Thread.currentThread();
+            BooleanSupplier generationOwned = () ->
+                lifecycleCurrent.getAsBoolean() && !worker.isInterrupted();
+            BooleanSupplier startupOwned = () -> generationOwned.getAsBoolean()
+                && lease.owns(db.getParent()) && binding.isCurrent();
             return DrawerTexturePassDriver.run(new DrawerTexturePassDriver.Work<DrawerTextureCandidateReview.Reviewed>() {
                 private final List<DrawerTextureRowUpdate.Change> committed = new ArrayList<>();
                 private String baseline;
 
                 @Override
                 public DrawerTexturePassDriver.Batch<DrawerTextureCandidateReview.Reviewed> review() throws Exception {
-                    var snapshot = DrawerTextureReviewSnapshot.capturePass(factory, lease, grant.supplier(), db,
+                    var snapshot = DrawerTextureReviewSnapshot.capturePass(factory, lease, grant.supplier(), generationOwned, db,
                         grant.authorization(), baseline, committed);
                     if (baseline == null) baseline = snapshot.fingerprint();
                     var preparation = primary(schedule, snapshot, () -> new DrawerTextureCandidateReview.Preparation(snapshot, grant));

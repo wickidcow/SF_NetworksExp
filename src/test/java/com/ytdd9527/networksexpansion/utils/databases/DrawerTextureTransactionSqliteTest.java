@@ -226,25 +226,25 @@ class DrawerTextureTransactionSqliteTest {
         Path db = seed();
         try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
             DrawerTextureTransaction.ConnectionFactory factory = () -> DriverManager.getConnection("jdbc:sqlite:" + db);
-            var first = DrawerTextureReviewSnapshot.capturePass(factory, lease, () -> true, db,
+            var first = DrawerTextureReviewSnapshot.capturePass(factory, lease, () -> true, () -> true, db,
                 AUTHORIZATION, null, List.of());
             DrawerTextureTransaction.execute(factory, () -> true, work(db));
             // An active receipt must not be overlooked, even though the SQL commit was verified.
             assertThrows(SQLException.class, () -> DrawerTextureReviewSnapshot.capturePass(factory, lease,
-                () -> true, db, AUTHORIZATION, first.fingerprint(), CHANGES));
+                () -> true, () -> true, db, AUTHORIZATION, first.fingerprint(), CHANGES));
             DrawerTextureReceiptRecovery.resolve(factory, lease, () -> true, db, AUTHORIZATION,
                 DrawerTextureRowUpdate.ReceiptState.ALL_AFTER);
-            var next = DrawerTextureReviewSnapshot.capturePass(factory, lease, () -> true, db,
+            var next = DrawerTextureReviewSnapshot.capturePass(factory, lease, () -> true, () -> true, db,
                 AUTHORIZATION, first.fingerprint(), CHANGES);
             assertEquals(CHANGES.getFirst().after(), next.templates().get(10));
             assertNotEquals(first.fingerprint(), next.fingerprint());
             assertThrows(IOException.class, () -> DrawerTextureReviewSnapshot.capturePass(factory, lease,
-                () -> true, db, AUTHORIZATION, null, CHANGES));
+                () -> true, () -> true, db, AUTHORIZATION, null, CHANGES));
             try (var connection = factory.open(); var sql = connection.createStatement()) {
                 sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
             }
             assertThrows(SQLException.class, () -> DrawerTextureReviewSnapshot.capturePass(factory, lease,
-                () -> true, db, AUTHORIZATION, first.fingerprint(), CHANGES));
+                () -> true, () -> true, db, AUTHORIZATION, first.fingerprint(), CHANGES));
             assertEquals("18", query(db, "SELECT Amount FROM ItemStored WHERE ContainerID='2' AND ItemID='10'"));
         }
     }
@@ -253,7 +253,7 @@ class DrawerTextureTransactionSqliteTest {
         Path db = seed();
         try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
             DrawerTextureTransaction.ConnectionFactory factory = () -> DriverManager.getConnection("jdbc:sqlite:" + db);
-            var first = DrawerTextureReviewSnapshot.capturePass(factory, lease, () -> true, db,
+            var first = DrawerTextureReviewSnapshot.capturePass(factory, lease, () -> true, () -> true, db,
                 AUTHORIZATION, null, List.of());
             DrawerTextureTransaction.execute(factory, () -> true, work(db));
             DrawerTextureReceiptRecovery.resolve(factory, lease, () -> true, db, AUTHORIZATION,
@@ -264,7 +264,7 @@ class DrawerTextureTransactionSqliteTest {
                 sql.executeUpdate();
             }
             assertThrows(SQLException.class, () -> DrawerTextureReviewSnapshot.capturePass(factory, lease,
-                () -> true, db, AUTHORIZATION, first.fingerprint(), CHANGES));
+                () -> true, () -> true, db, AUTHORIZATION, first.fingerprint(), CHANGES));
             assertEquals(CHANGES.getFirst().before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
         }
     }

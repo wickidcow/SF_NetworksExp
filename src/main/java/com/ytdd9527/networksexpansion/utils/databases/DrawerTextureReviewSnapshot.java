@@ -17,17 +17,22 @@ final class DrawerTextureReviewSnapshot {
     private final DrawerDatabasePath binding;
     private final DrawerDatabaseLease lease;
     private final BooleanSupplier grant;
+    // Independent monotonic startup generation. Never replace the raw grant supplier:
+    // matchesGrant compares the original callback's exact identity.
+    private final BooleanSupplier lifecycleCurrent;
     private final String authorization;
     private final String fingerprint;
     private final Map<Integer, String> templates;
     private final long templateBytes;
 
     private DrawerTextureReviewSnapshot(Path database, DrawerDatabasePath binding, DrawerDatabaseLease lease,
-            BooleanSupplier grant, String authorization, String fingerprint, Map<Integer, String> templates) {
+            BooleanSupplier grant, BooleanSupplier lifecycleCurrent, String authorization,
+            String fingerprint, Map<Integer, String> templates) {
         this.database = database;
         this.binding = binding;
         this.lease = lease;
         this.grant = grant;
+        this.lifecycleCurrent = lifecycleCurrent;
         this.authorization = authorization;
         this.fingerprint = fingerprint;
         this.templates = Collections.unmodifiableMap(new LinkedHashMap<>(templates));
@@ -38,28 +43,38 @@ final class DrawerTextureReviewSnapshot {
     static DrawerTextureReviewSnapshot capture(DrawerTextureTransaction.ConnectionFactory factory,
             DrawerDatabaseLease lease, BooleanSupplier grant, Path database, String authorization)
         throws SQLException, IOException {
-        return capture(factory, lease, grant, database, authorization, false, null, List.of());
+        // Legacy one-off detached diagnosis has no maintenance startup generation.
+        // Only capturePass is used for authorized maintenance writes.
+        return capture(factory, lease, grant, () -> true, database, authorization, false, null, List.of());
     }
 
     /** Every new batch must preserve the original whole ledger, normalizing only previously committed templates. */
     static DrawerTextureReviewSnapshot capturePass(DrawerTextureTransaction.ConnectionFactory factory,
-            DrawerDatabaseLease lease, BooleanSupplier grant, Path database, String authorization,
-            String baseline, List<DrawerTextureRowUpdate.Change> completed) throws SQLException, IOException {
-        return capture(factory, lease, grant, database, authorization, true, baseline, List.copyOf(completed));
+            DrawerDatabaseLease lease, BooleanSupplier grant, BooleanSupplier lifecycleCurrent,
+            Path database, String authorization, String baseline, List<DrawerTextureRowUpdate.Change> completed)
+        throws SQLException, IOException {
+        return capture(factory, lease, grant, lifecycleCurrent, database, authorization,
+            true, baseline, List.copyOf(completed));
     }
 
     private static DrawerTextureReviewSnapshot capture(DrawerTextureTransaction.ConnectionFactory factory,
-            DrawerDatabaseLease lease, BooleanSupplier grant, Path database, String authorization,
-            boolean pass, String baseline, List<DrawerTextureRowUpdate.Change> completed) throws SQLException, IOException {
+            DrawerDatabaseLease lease, BooleanSupplier grant, BooleanSupplier lifecycleCurrent,
+            Path database, String authorization, boolean pass, String baseline,
+            List<DrawerTextureRowUpdate.Change> completed) throws SQLException, IOException {
         Objects.requireNonNull(lease);
         Objects.requireNonNull(grant);
+        Objects.requireNonNull(lifecycleCurrent);
         if (pass && baseline == null && !completed.isEmpty()) throw new IOException("Missing original drawer ledger fingerprint");
         if (authorization == null || !authorization.matches("[0-9a-f]{64}")) {
             throw new IOException("Missing numeric drawer pass authorization");
         }
         Path db = database.toAbsolutePath().normalize();
         var binding = DrawerDatabasePath.capture(db);
-        BooleanSupplier owned = () -> grant.getAsBoolean() && lease.owns(db.getParent()) && binding.isCurrent();
+        // Check before opening JDBC and again after the potentially blocking
+        // lease/path checks. Loss of the startup generation must never be
+        // interpreted as a still-current grant from the preceding runtime.
+        BooleanSupplier owned = () -> lifecycleCurrent.getAsBoolean() && grant.getAsBoolean()
+            && lease.owns(db.getParent()) && binding.isCurrent() && lifecycleCurrent.getAsBoolean();
         if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
         try (var connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
             connection.setAutoCommit(false);
@@ -93,7 +108,8 @@ final class DrawerTextureReviewSnapshot {
                 }
                 if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
                 connection.rollback();
-                return new DrawerTextureReviewSnapshot(db, binding, lease, grant, authorization, fingerprint, templates);
+                return new DrawerTextureReviewSnapshot(
+                    db, binding, lease, grant, lifecycleCurrent, authorization, fingerprint, templates);
             } catch (SQLException | RuntimeException | Error failure) {
                 try {
                     connection.rollback();
@@ -115,13 +131,14 @@ final class DrawerTextureReviewSnapshot {
     Path database() { return database; }
     String fingerprint() { return fingerprint; }
     String authorization() { return authorization; }
-    boolean authorized() { return grant.getAsBoolean(); }
+    boolean authorized() { return lifecycleCurrent.getAsBoolean() && grant.getAsBoolean(); }
     boolean matchesGrant(DrawerTextureCoreBridge.Grant actual) {
         return actual != null && grant == actual.supplier() && authorization.equals(actual.authorization());
     }
 
     boolean owned() {
-        return authorized() && lease.owns(database.getParent()) && binding.isCurrent();
+        return authorized() && lease.owns(database.getParent()) && binding.isCurrent()
+            && lifecycleCurrent.getAsBoolean();
     }
 
     /** Recheck every owner, counter, stock row and unrelated template inside the write transaction. */
