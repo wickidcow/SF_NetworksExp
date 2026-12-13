@@ -285,7 +285,7 @@ class DrawerTextureTransactionSqliteTest {
     private boolean hasArchivedReceipt() throws IOException {
         try (var listing = Files.list(directory)) {
             return listing.anyMatch(file -> file.getFileName().toString()
-                .startsWith(DrawerTextureReceipt.FILE_NAME + ".archive-"));
+                .startsWith(DrawerTextureReceipt.FILE_NAME + ".resolved-"));
         }
     }
 
