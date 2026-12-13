@@ -268,4 +268,134 @@ class DrawerTextureTransactionSqliteTest {
             assertEquals(CHANGES.getFirst().before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
         }
     }
+
+    private void prepareActiveBeforeReceipt(Path db) throws Exception {
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            try (var sql = connection.createStatement()) {
+                sql.execute("PRAGMA synchronous=FULL");
+            }
+            connection.setAutoCommit(false);
+            DrawerTextureReceipt.prepare(connection, db, directory.resolve(DrawerTextureReceipt.FILE_NAME),
+                DrawerRecoveryJournal.pathFor(directory), DrawerTemplateJournal.pathFor(directory),
+                AUTHORIZATION, CHANGES);
+            connection.rollback();
+        }
+    }
+
+    private boolean hasArchivedReceipt() throws IOException {
+        try (var listing = Files.list(directory)) {
+            return listing.anyMatch(file -> file.getFileName().toString()
+                .startsWith(DrawerTextureReceipt.FILE_NAME + ".archive-"));
+        }
+    }
+
+    @Test void maintenanceWithNoReceiptStartsWithoutOpeningARecoveryConnection() throws Exception {
+        Path db = seed();
+        var opens = new AtomicInteger();
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertFalse(DrawerMaintenanceRecovery.reconcileActive(() -> {
+                    opens.incrementAndGet();
+                    return DriverManager.getConnection("jdbc:sqlite:" + db);
+                }, lease, () -> true, db, AUTHORIZATION));
+            assertEquals(0, opens.get());
+        }
+        assertFalse(hasArchivedReceipt());
+        assertEquals(CHANGES.getFirst().before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+    }
+
+    @Test void exactAllBeforeReceiptArchivesWithoutAnySqlReplay() throws Exception {
+        Path db = seed();
+        prepareActiveBeforeReceipt(db);
+        Path active = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        byte[] original = Files.readAllBytes(active);
+        String amount = query(db, "SELECT sum(CAST(Amount AS INTEGER)) FROM ItemStored");
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertTrue(DrawerMaintenanceRecovery.reconcileActive(
+                () -> DriverManager.getConnection("jdbc:sqlite:" + db),
+                lease, () -> true, db, AUTHORIZATION));
+        }
+        assertFalse(Files.exists(active));
+        assertFalse(Files.exists(directory.resolve(DrawerTextureReceipt.FILE_NAME + ".tmp")));
+        assertTrue(hasArchivedReceipt());
+        assertEquals(CHANGES.getFirst().before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+        assertEquals(amount, query(db, "SELECT sum(CAST(Amount AS INTEGER)) FROM ItemStored"));
+        assertTrue(original.length > 0);
+    }
+
+    @Test void exactAllAfterReceiptArchivesWithoutReapplyingTheCommittedUpdate() throws Exception {
+        Path db = seed();
+        String balance = query(db, "SELECT sum(CAST(Amount AS INTEGER)) FROM ItemStored");
+        DrawerTextureTransaction.execute(
+            () -> DriverManager.getConnection("jdbc:sqlite:" + db), () -> true, work(db));
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            var factory = (DrawerTextureTransaction.ConnectionFactory) () ->
+                DriverManager.getConnection("jdbc:sqlite:" + db);
+            assertTrue(DrawerMaintenanceRecovery.reconcileActive(factory, lease, () -> true, db, AUTHORIZATION));
+            assertFalse(DrawerMaintenanceRecovery.reconcileActive(factory, lease, () -> true, db, AUTHORIZATION));
+        }
+        assertTrue(hasArchivedReceipt());
+        assertFalse(Files.exists(directory.resolve(DrawerTextureReceipt.FILE_NAME)));
+        assertEquals(CHANGES.getFirst().after(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+        assertEquals("Zm9yZWlnbg==", query(db, "SELECT Item FROM ItemStack WHERE ItemID='11'"));
+        assertEquals(balance, query(db, "SELECT sum(CAST(Amount AS INTEGER)) FROM ItemStored"));
+    }
+
+    @Test void foreignGrantCannotArchiveOrReapplyHistoricalReceipt() throws Exception {
+        Path db = seed();
+        prepareActiveBeforeReceipt(db);
+        Path active = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        byte[] before = Files.readAllBytes(active);
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertThrows(IOException.class, () -> DrawerMaintenanceRecovery.reconcileActive(
+                () -> DriverManager.getConnection("jdbc:sqlite:" + db),
+                lease, () -> true, db, "b".repeat(64)));
+        }
+        assertArrayEquals(before, Files.readAllBytes(active));
+        assertFalse(hasArchivedReceipt());
+        assertEquals(CHANGES.getFirst().before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+    }
+
+    @Test void changedLedgerCannotBeMisclassifiedAsACompletedReceipt() throws Exception {
+        Path db = seed();
+        prepareActiveBeforeReceipt(db);
+        Path active = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        byte[] before = Files.readAllBytes(active);
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + db);
+             var sql = connection.createStatement()) {
+            sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+        }
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertThrows(SQLException.class, () -> DrawerMaintenanceRecovery.reconcileActive(
+                () -> DriverManager.getConnection("jdbc:sqlite:" + db),
+                lease, () -> true, db, AUTHORIZATION));
+        }
+        assertArrayEquals(before, Files.readAllBytes(active));
+        assertFalse(hasArchivedReceipt());
+        assertEquals("18", query(db, "SELECT Amount FROM ItemStored WHERE ContainerID='2' AND ItemID='10'"));
+    }
+
+    @Test void temporaryMarkerAndRevokedGrantRemainUnresolved() throws Exception {
+        Path db = seed();
+        prepareActiveBeforeReceipt(db);
+        Path active = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        byte[] before = Files.readAllBytes(active);
+        var opened = new AtomicInteger();
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertThrows(SQLException.class, () -> DrawerMaintenanceRecovery.reconcileActive(() -> {
+                    opened.incrementAndGet();
+                    return DriverManager.getConnection("jdbc:sqlite:" + db);
+                }, lease, () -> false, db, AUTHORIZATION));
+            assertEquals(0, opened.get());
+            Path temp = directory.resolve(DrawerTextureReceipt.FILE_NAME + ".tmp");
+            Files.writeString(temp, "unresolved temporary evidence");
+            assertThrows(IOException.class, () -> DrawerMaintenanceRecovery.reconcileActive(() -> {
+                    opened.incrementAndGet();
+                    return DriverManager.getConnection("jdbc:sqlite:" + db);
+                }, lease, () -> true, db, AUTHORIZATION));
+            assertEquals(0, opened.get());
+            assertEquals("unresolved temporary evidence", Files.readString(temp));
+        }
+        assertArrayEquals(before, Files.readAllBytes(active));
+        assertFalse(hasArchivedReceipt());
+    }
 }

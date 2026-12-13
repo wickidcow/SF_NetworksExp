@@ -21,10 +21,10 @@ import org.bukkit.Bukkit;
  * generation is permanently ineligible for normal runtime; after core retires
  * its exact drawer receipt the operator must fully restart the server.
  *
- * <p>A legacy receipt or ambiguous SQLite commit is NEVER silently replayed:
- * DrawerTextureMaintenanceRun and its startup guard refuse active receipts.
- * A stopped-server backup and explicit recovery proof remain mandatory for
- * interrupted passes. This is not yet complete interrupted-receipt recovery.
+ * <p>An exact same-grant active receipt is classified as ALL_BEFORE or
+ * ALL_AFTER and independently archived with no SQL replay before a new pass.
+ * Ambiguous, foreign, mixed, or temporary interrupted receipts remain blocked
+ * for explicit recovery. Stopped-server backups are mandatory before upgrade.
  */
 public final class DrawerMaintenanceCoordinator {
     private final Networks owner;
@@ -159,8 +159,18 @@ public final class DrawerMaintenanceCoordinator {
             // DataSource/QueryQueue. All connections are bounded to the one
             // leased database and SQL receipts are checked by the worker.
             Class.forName("org.sqlite.JDBC");
+            DrawerTextureTransaction.ConnectionFactory factory =
+                    () -> DriverManager.getConnection("jdbc:sqlite:" + database);
+            if (DrawerMaintenanceRecovery.reconcileActive(
+                    factory, lease,
+                    () -> generation.isMaintenanceCurrent()
+                            && !Thread.currentThread().isInterrupted() && grant.authorized(),
+                    database, grant.authorization())) {
+                owner.getLogger().warning("Networks resumed an exact before/after drawer receipt "
+                        + "without replaying SQL; new numeric review starts from verified saved rows.");
+            }
             int reviewed = DrawerTextureMaintenanceRun.execute(
-                    () -> DriverManager.getConnection("jdbc:sqlite:" + database),
+                    factory,
                     lease, database, grant,
                     callback -> Bukkit.getScheduler().runTask(owner, callback),
                     generation::isMaintenanceCurrent);

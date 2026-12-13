@@ -86,6 +86,10 @@ class DrawerMaintenanceCoordinatorTest {
         assertFalse(startup.contains("new QueryQueue("));
         String grant = section(source, "private void executeGrant(", "/** Only on disable,");
         assertTrue(grant.contains("DrawerTextureMaintenanceRun.execute("));
+        assertTrue(grant.indexOf("DrawerMaintenanceRecovery.reconcileActive(") >= 0
+            && grant.indexOf("DrawerMaintenanceRecovery.reconcileActive(")
+                < grant.indexOf("DrawerTextureMaintenanceRun.execute("),
+            "Exact receipt reconciliation must happen before any new migration batch");
         assertTrue(grant.contains("generation::isMaintenanceCurrent"));
         assertFalse(grant.contains("SlimefunItem.register"));
     }

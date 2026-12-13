@@ -1,0 +1,86 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
+
+/**
+ * Reconcile one complete active receipt from the ORIGINAL verified numeric
+ * grant. This does not replay, reverse, compensate, or initiate any SQL write.
+ *
+ * <p>The recovery owner must already hold an exclusive cooperative lease and
+ * a current matching Doctor authorization. A temporary marker, malformed
+ * receipt, mixed/foreign ledger, or unavailable filesystem proof remains
+ * blocked for a separately reviewed interrupted-archive recovery path.
+ */
+final class DrawerMaintenanceRecovery {
+    private DrawerMaintenanceRecovery() {}
+
+    static boolean reconcileActive(
+            DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease,
+            BooleanSupplier authorizationCurrent,
+            Path database,
+            String authorization) throws SQLException, IOException {
+        Objects.requireNonNull(factory);
+        Objects.requireNonNull(lease);
+        Objects.requireNonNull(authorizationCurrent);
+        Objects.requireNonNull(database);
+        Objects.requireNonNull(authorization);
+        Path db = database.toAbsolutePath().normalize();
+        if (db.getParent() == null || !"CargoStorageUnits.db".equals(db.getFileName().toString())) {
+            throw new IOException("Unexpected Networks drawer database path");
+        }
+        Path directory = db.getParent();
+        DrawerDatabasePath binding = DrawerDatabasePath.capture(db);
+        BooleanSupplier owned = () -> authorizationCurrent.getAsBoolean()
+                && lease.owns(directory) && binding.isCurrent() && authorizationCurrent.getAsBoolean();
+        if (!owned.getAsBoolean()) {
+            throw new SQLException("Drawer recovery grant or database owner is unavailable");
+        }
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        Path temporary = receipt.resolveSibling(receipt.getFileName() + ".tmp");
+        if (!Files.notExists(temporary, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Interrupted drawer receipt marker needs independent recovery; preserve both paths");
+        }
+        if (Files.notExists(receipt, LinkOption.NOFOLLOW_LINKS)) {
+            DrawerTextureStartupGuard.requireClear(directory);
+            if (!owned.getAsBoolean()) throw new SQLException("Drawer recovery owner lost before first pass");
+            return false;
+        }
+        if (!Files.isRegularFile(receipt, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Invalid active drawer receipt; preserve all evidence");
+        }
+        DrawerTextureRowUpdate.ReceiptState state;
+        try (var connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
+            try (var sql = connection.createStatement()) {
+                sql.execute("PRAGMA main.synchronous = FULL");
+            }
+            connection.setAutoCommit(false);
+            try {
+                if (!owned.getAsBoolean()) throw new SQLException("Drawer recovery lost its original grant");
+                state = DrawerTextureReceipt.inspect(connection, db, receipt,
+                        DrawerRecoveryJournal.pathFor(directory),
+                        DrawerTemplateJournal.pathFor(directory), authorization);
+                if (!owned.getAsBoolean()) throw new SQLException("Drawer recovery lost its original grant");
+            } finally {
+                connection.rollback();
+            }
+        }
+        if (state != DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE
+                && state != DrawerTextureRowUpdate.ReceiptState.ALL_AFTER) {
+            throw new SQLException("Drawer receipt does not prove a complete before/after database state");
+        }
+        // Resolve performs a NEW transaction readback, forces/checkpoints WAL,
+        // reclassifies the exact receipt, and only then archives its original
+        // bytes. No SQL UPDATE or template reconstruction is permitted.
+        DrawerTextureReceiptRecovery.resolve(factory, lease, owned, db, authorization, state);
+        DrawerTextureStartupGuard.requireClear(directory);
+        if (!owned.getAsBoolean()) throw new SQLException("Drawer recovery owner lost after receipt retirement");
+        return true;
+    }
+}
