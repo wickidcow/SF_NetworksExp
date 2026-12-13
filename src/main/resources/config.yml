@@ -78,6 +78,12 @@ stability:
 
 # Drawer database safety. Existing CargoStorageUnits.db paths and schemas are preserved.
 database:
+  # Opt in for the NEXT restart only. The plugin registers read-only Doctor
+  # item identities, disables ALL normal Networks gameplay and holds exclusive
+  # private drawer DB ownership until the verified numeric pass ends.
+  # Turn this off and restart after the pass. Never run on a production copy
+  # without a stopped-server backup of all DB/sidecar/Doctor checkpoints.
+  doctor-maintenance-only: false
   shutdown-timeout-seconds: 15
   # Refuse startup when SQLite reports structural corruption.
   integrity-check: true

@@ -1,0 +1,207 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import com.ytdd9527.networksexpansion.setup.SetupUtil;
+import io.github.sefiraat.networks.Networks;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Level;
+import org.bukkit.Bukkit;
+
+/**
+ * Exclusive, restart-only Networks drawer maintenance startup.
+ *
+ * <p>No ordinary DataSource, QueryQueue, world listeners, Cargo handlers,
+ * menu/tickers or auto-saves are started by this coordinator. A maintenance
+ * generation is permanently ineligible for normal runtime; after core retires
+ * its exact drawer receipt the operator must fully restart the server.
+ *
+ * <p>A legacy receipt or ambiguous SQLite commit is NEVER silently replayed:
+ * DrawerTextureMaintenanceRun and its startup guard refuse active receipts.
+ * A stopped-server backup and explicit recovery proof remain mandatory for
+ * interrupted passes. This is not yet complete interrupted-receipt recovery.
+ */
+public final class DrawerMaintenanceCoordinator {
+    private final Networks owner;
+    private final DrawerStartupGeneration generation;
+    private final DrawerDatabaseLease lease;
+    private final DrawerDatabasePath binding;
+    private final Path database;
+    private final AtomicReference<Thread> worker = new AtomicReference<>();
+
+    private DrawerMaintenanceCoordinator(Networks owner, DrawerStartupGeneration generation,
+            DrawerDatabaseLease lease, DrawerDatabasePath binding, Path database) {
+        this.owner = owner;
+        this.generation = generation;
+        this.lease = lease;
+        this.binding = binding;
+        this.database = database;
+    }
+
+    /**
+     * Primary-thread preflight, performed before the normal drawer DB or
+     * query queue are opened. A typed PENDING core status automatically selects
+     * maintenance-only. An operator may also request it for a first numeric
+     * pass, but older/missing/UNAVAILABLE core APIs never authorize SQL work.
+     */
+    public static DrawerMaintenanceCoordinator enterIfNeeded(
+            Networks owner, DrawerStartupGeneration generation, boolean requested) {
+        if (owner == null || generation == null || !owner.isEnabled() || !Bukkit.isPrimaryThread()
+                || owner != Networks.getInstance()) {
+            throw new IllegalStateException("Networks maintenance startup requires its primary-thread owner");
+        }
+        final DrawerTextureCoreBridge bridge;
+        final DrawerTextureStartupObservation.Status status;
+        try {
+            var candidate = DrawerTextureCoreBridge.discover(owner);
+            if (candidate.isEmpty()) {
+                if (requested) {
+                    throw new IllegalStateException("Core lacks the typed Networks Doctor maintenance API");
+                }
+                return null; // Older core retains the existing ordinary startup.
+            }
+            bridge = candidate.get();
+            status = bridge.startupObservation();
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Networks core maintenance API is incompatible", failure);
+        }
+        if (!shouldEnterMaintenance(requested, status)) return null;
+        if (!generation.enterMaintenanceOnly()) {
+            throw new IllegalStateException("Cannot reuse a Networks startup generation for maintenance");
+        }
+
+        // Acquire and retain a single cooperative owner before viewing any
+        // private database rows. A missing DB is NOT proof of empty drawer stock.
+        DrawerDatabaseLease held = null;
+        try {
+            Path directory = owner.getDataFolder().toPath().toRealPath();
+            Path database = directory.resolve("CargoStorageUnits.db");
+            if (!Files.isRegularFile(database, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Networks historical private drawer DB is missing; maintenance refused");
+            }
+            held = DrawerDatabaseLease.acquire(directory);
+            DrawerDatabasePath binding = DrawerDatabasePath.capture(database);
+            if (!held.owns(directory) || !binding.isCurrent()) {
+                throw new IOException("Networks private drawer DB ownership changed before maintenance registration");
+            }
+            // Prepare the *actual* known Slimefun item IDs via sterile templates.
+            // No original machine or add-on integration class is instantiated.
+            int count = SetupUtil.setupDoctorMaintenanceDefinitions();
+            if (count <= 0 || !generation.isMaintenanceCurrent()) {
+                throw new IOException("Networks Doctor has no verified maintenance item definitions");
+            }
+            var coordinator = new DrawerMaintenanceCoordinator(owner, generation, held, binding, database);
+            if (!bridge.register(coordinator::acceptGrant)) {
+                throw new IOException("Slimefun Doctor refused the Networks drawer maintenance owner");
+            }
+            owner.getLogger().warning("Networks sterile Doctor definitions registered: " + count
+                    + "; private database lease retained and gameplay disabled.");
+            return coordinator;
+        } catch (IOException | RuntimeException | LinkageError failure) {
+            if (held != null) {
+                try {
+                    held.close();
+                } catch (IOException | RuntimeException closeError) {
+                    if (closeError != failure) failure.addSuppressed(closeError);
+                }
+            }
+            generation.retireFailed();
+            throw new IllegalStateException(
+                    "Networks maintenance-only admission refused; preserve private DB and Doctor checkpoint",
+                    failure);
+        }
+    }
+
+    /** Pure admission decision. A missing or unavailable typed status never authorizes work. */
+    static boolean shouldEnterMaintenance(
+            boolean requested, DrawerTextureStartupObservation.Status status) {
+        if (status == null || status == DrawerTextureStartupObservation.Status.UNAVAILABLE) {
+            throw new IllegalStateException(
+                    "Networks core maintenance checkpoint is unavailable; preserve all receipts");
+        }
+        return requested || status == DrawerTextureStartupObservation.Status.PENDING;
+    }
+
+    /** The core invokes this on its primary thread. Return immediately. */
+    private void acceptGrant(DrawerTextureCoreBridge.Grant grant) {
+        Objects.requireNonNull(grant);
+        if (!Bukkit.isPrimaryThread() || !generation.isMaintenanceCurrent()
+                || !lease.owns(database.getParent()) || !binding.isCurrent()) {
+            grant.close();
+            throw new IllegalStateException("Networks drawer maintenance grant is not current");
+        }
+        Thread task = new Thread(() -> executeGrant(grant), "Networks-Drawer-Doctor-Maintenance");
+        task.setDaemon(true);
+        if (!worker.compareAndSet(null, task)) {
+            grant.close();
+            throw new IllegalStateException("Networks drawer maintenance already claimed this startup");
+        }
+        try {
+            task.start();
+        } catch (RuntimeException | Error failure) {
+            grant.close();
+            throw failure;
+        }
+    }
+
+    private void executeGrant(DrawerTextureCoreBridge.Grant grant) {
+        try {
+            if (!generation.isMaintenanceCurrent() || !lease.owns(database.getParent())
+                    || !binding.isCurrent()) {
+                throw new IOException("Networks maintenance generation or database owner lost");
+            }
+            // This dedicated factory is intentionally NOT the ordinary
+            // DataSource/QueryQueue. All connections are bounded to the one
+            // leased database and SQL receipts are checked by the worker.
+            Class.forName("org.sqlite.JDBC");
+            int reviewed = DrawerTextureMaintenanceRun.execute(
+                    () -> DriverManager.getConnection("jdbc:sqlite:" + database),
+                    lease, database, grant,
+                    callback -> Bukkit.getScheduler().runTask(owner, callback),
+                    generation::isMaintenanceCurrent);
+            owner.getLogger().warning("Networks private drawer numeric Doctor verified " + reviewed
+                    + " template(s). Gameplay remains OFF until a full stopped-server restart.");
+        } catch (Exception | LinkageError failure) {
+            owner.getLogger().log(Level.SEVERE,
+                    "Networks private drawer maintenance was NOT verified. "
+                            + "Preserve its SQLite files, receipts, and Slimefun Doctor backup; "
+                            + "do not enable ordinary startup until the original checkpoint is reconciled.",
+                    failure);
+            try {
+                grant.close();
+            } catch (RuntimeException | Error ignored) {
+                // Keep the original failure and all durable receipts.
+            }
+        }
+    }
+
+    /** Only on disable, after the generation is retired. Never close over a running worker. */
+    public void stopAndClose() {
+        generation.retireStopping();
+        Thread pending = worker.get();
+        if (pending != null && pending.isAlive()) {
+            pending.interrupt();
+            try {
+                pending.join(15_000L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            if (pending.isAlive()) {
+                owner.getLogger().severe("Networks maintenance SQL worker did not stop; "
+                        + "keeping its DB lease held until process exit. Preserve receipts.");
+                return;
+            }
+        }
+        try {
+            lease.close();
+        } catch (IOException | RuntimeException failure) {
+            owner.getLogger().log(Level.SEVERE,
+                    "Networks private drawer lease could not be closed; full restart required", failure);
+        }
+    }
+}

@@ -10,6 +10,7 @@ import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.core.services.LocalizationService;
 import com.ytdd9527.networksexpansion.setup.SetupUtil;
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerMaintenanceCoordinator;
 import com.ytdd9527.networksexpansion.utils.databases.DrawerStartupGeneration;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import com.ytdd9527.networksexpansion.utils.databases.QueryQueue;
@@ -79,6 +80,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     private long slimefunTickCount;
     private boolean startupComplete;
     private String startupStage = "not started";
+    private DrawerMaintenanceCoordinator drawerMaintenance;
 
     public static ConfigManager getConfigManager() {
         return Networks.getInstance().configManager;
@@ -156,6 +158,27 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
             startupStage = "configuring controller runtime safety";
             NetworkController.configureRuntimeSafety(this);
+
+            // Do not instantiate SupportedPluginManager before maintenance
+            // selection: its constructor schedules deferred integration tasks.
+            // A maintenance-only boot must not schedule *any* normal workers.
+            // A PENDING core numeric pass is not permission to launch normal
+            // drawers. Enter a separate maintenance-only startup that publishes
+            // sterile item definitions and retains its exclusive SQLite lease.
+            // An operator can request this mode for the *next restart* to run
+            // an initial /sf doctor rp sync/refresh without ordinary gameplay.
+            startupStage = "inspecting core Networks drawer maintenance checkpoint";
+            drawerMaintenance = DrawerMaintenanceCoordinator.enterIfNeeded(
+                this, generation, getConfig().getBoolean("database.doctor-maintenance-only", false));
+            if (drawerMaintenance != null) {
+                startupStage = "maintenance-only";
+                getLogger().warning("Networks is running in drawer Doctor maintenance-only mode. "
+                    + "Ordinary gameplay, Cargo, menus, tickers and automatic saves remain OFF. "
+                    + "Run the confirmed Slimefun Doctor pass on the console. "
+                    + "After verification, stop the server, turn off database.doctor-maintenance-only "
+                    + "and restart before admitting players.");
+                return;
+            }
 
             startupStage = "detecting optional integrations";
             supportedPluginManager = new SupportedPluginManager();
@@ -236,7 +259,13 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     @Override
     public void onDisable() {
         DrawerStartupGeneration generation = drawerStartupGeneration;
+        boolean wasMaintenanceOnly = generation != null && generation.isMaintenanceCurrent();
         if (generation != null) generation.retireStopping();
+        DrawerMaintenanceCoordinator maintenance = drawerMaintenance;
+        if (maintenance != null) {
+            maintenance.stopAndClose();
+            drawerMaintenance = null;
+        }
         // Seal new expansion-drawer events before ticker shutdown and before
         // draining the query queue; already claimed writer receipts still settle.
         DataSource owned = dataSource;
@@ -253,7 +282,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             if (localizationService != null) {
                 getLogger().info(getLocalizationService().getString("messages.shutdown.saving-config"));
             }
-            if (configManager != null && configManager.isNetworksExpansionEnabled()) {
+            if (!wasMaintenanceOnly && configManager != null && configManager.isNetworksExpansionEnabled()) {
                 ID.saveId();
             }
             if (configManager != null) {
