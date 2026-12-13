@@ -10,6 +10,7 @@ import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.core.services.LocalizationService;
 import com.ytdd9527.networksexpansion.setup.SetupUtil;
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerStartupGeneration;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import com.ytdd9527.networksexpansion.utils.databases.QueryQueue;
 import io.github.sefiraat.networks.commands.NetworksMain;
@@ -53,6 +54,9 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     private static final String DEFAULT_LANGUAGE = "en-US";
     private static Networks instance;
+    // Fresh per plugin startup: old callbacks retain a retired generation, never
+    // authority from a future reload or a maintenance-only boot.
+    private static volatile DrawerStartupGeneration drawerStartupGeneration;
 
     @Getter
     private static DataSource dataSource;
@@ -84,6 +88,12 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         return Networks.instance;
     }
 
+    /** Read-only expansion admission. Never resolve a chunk, Bukkit API or SQL from this check. */
+    public static boolean isDrawerRuntimeActive() {
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        return generation != null && generation.isRuntimeActive();
+    }
+
     @NotNull
     public static PluginManager getPluginManager() {
         return Networks.getInstance().getServer().getPluginManager();
@@ -107,6 +117,8 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onEnable() {
+        DrawerStartupGeneration generation = new DrawerStartupGeneration();
+        drawerStartupGeneration = generation;
         getLogger().info("✦ 🔗 Loading Networks... ✦ | Maintained by wickidcow | Report issues: " + getBugTrackerURL());
         instance = this;
         ID.beginStartup();
@@ -194,6 +206,17 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 Keybinds.fetchScripts();
             }
 
+            // Never publish normal expansion callbacks while item definitions,
+            // private SQL hydration, integration setup or listeners are incomplete.
+            // A maintenance-only generation must be retired and restarted instead
+            // of promoting its old grant/lease to an ordinary runtime.
+            if (configManager.isNetworksExpansionEnabled()
+                && (dataSource == null || !dataSource.isDrawerRuntimeReady())) {
+                throw new IllegalStateException("Networks private drawer runtime is not ready");
+            }
+            if (!generation.publishRuntime()) {
+                throw new IllegalStateException("Networks startup generation cannot enter runtime");
+            }
             startupComplete = true;
             startupStage = "complete";
             getLogger().info(getLocalizationService().getString("messages.startup.enabled-successfully"));
@@ -206,6 +229,8 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onDisable() {
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        if (generation != null) generation.retireStopping();
         // Seal new expansion-drawer events before ticker shutdown and before
         // draining the query queue; already claimed writer receipts still settle.
         DataSource owned = dataSource;
@@ -306,9 +331,12 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         NetworksDoctor.resetRuntimeState();
         TransferAudit.reset();
         instance = null;
+        drawerStartupGeneration = null;
     }
 
     private void failStartup(@NotNull Throwable throwable) {
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        if (generation != null) generation.retireFailed();
         DataSource owned = dataSource;
         if (owned != null) owned.retireDrawerGameplayAdmission();
         getLogger().log(

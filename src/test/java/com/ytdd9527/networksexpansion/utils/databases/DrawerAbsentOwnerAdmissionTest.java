@@ -29,6 +29,7 @@ class DrawerAbsentOwnerAdmissionTest {
         DataSource source = mock(DataSource.class);
         try (MockedStatic<Networks> networks = mockStatic(Networks.class)) {
             networks.when(Networks::getDataSource).thenReturn(source);
+            networks.when(Networks::isDrawerRuntimeActive).thenReturn(true);
             when(source.isQuarantined()).thenReturn(false);
             when(source.isDrawerRuntimeReady()).thenReturn(true);
             assertFalse(DataSource.isDrawerStorageUnavailable());
@@ -44,6 +45,7 @@ class DrawerAbsentOwnerAdmissionTest {
         DataSource source = mock(DataSource.class);
         try (MockedStatic<Networks> networks = mockStatic(Networks.class)) {
             networks.when(Networks::getDataSource).thenReturn(source);
+            networks.when(Networks::isDrawerRuntimeActive).thenReturn(true);
             when(source.isQuarantined()).thenReturn(false);
             when(source.isDrawerRuntimeReady()).thenReturn(false);
             assertTrue(DataSource.isDrawerStorageUnavailable());
@@ -53,6 +55,23 @@ class DrawerAbsentOwnerAdmissionTest {
             assertFalse(DataSource.isDrawerStorageUnavailable());
             when(source.isDrawerRuntimeReady()).thenReturn(false);
             assertTrue(DataSource.isDrawerStorageUnavailable());
+        }
+    }
+
+    @Test
+    void aPublishedSqlInstanceWithoutAnActiveStartupGenerationIsStillQuarantined() {
+        DataSource source = mock(DataSource.class);
+        try (MockedStatic<Networks> networks = mockStatic(Networks.class)) {
+            networks.when(Networks::getDataSource).thenReturn(source);
+            when(source.isDrawerRuntimeReady()).thenReturn(true);
+            when(source.isQuarantined()).thenReturn(false);
+            networks.when(Networks::isDrawerRuntimeActive).thenReturn(false);
+            assertTrue(DataSource.isDrawerStorageUnavailable());
+            networks.when(Networks::isDrawerRuntimeActive).thenReturn(true);
+            assertFalse(DataSource.isDrawerStorageUnavailable());
+            networks.when(Networks::isDrawerRuntimeActive).thenReturn(false);
+            assertTrue(DataSource.isDrawerStorageUnavailable());
+            assertFalse(DataSource.isGameplayQuarantined());
         }
     }
 

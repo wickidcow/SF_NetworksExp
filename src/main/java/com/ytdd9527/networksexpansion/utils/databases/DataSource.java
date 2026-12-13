@@ -471,7 +471,8 @@ public final class DataSource implements AutoCloseable {
      */
     public static boolean isDrawerStorageUnavailable() {
         DataSource source = Networks.getDataSource();
-        return source == null || !source.isDrawerRuntimeReady() || source.isQuarantined();
+        return source == null || !Networks.isDrawerRuntimeActive()
+            || !source.isDrawerRuntimeReady() || source.isQuarantined();
     }
 
     /** Pure volatile readiness observation. Never open JDBC from a place/tick/cargo callback. */
