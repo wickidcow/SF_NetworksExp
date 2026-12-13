@@ -94,6 +94,12 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         return generation != null && generation.isRuntimeActive();
     }
 
+    /** Read-only identity of a maintenance-only boot, never a gameplay admission. */
+    public static boolean isDrawerMaintenanceOnly() {
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        return generation != null && generation.isMaintenanceCurrent();
+    }
+
     @NotNull
     public static PluginManager getPluginManager() {
         return Networks.getInstance().getServer().getPluginManager();

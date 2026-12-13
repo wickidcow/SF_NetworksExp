@@ -275,6 +275,16 @@ public class SetupUtil {
         Networks.getInstance().setupIntegrations();
     }
 
+    /**
+     * Prepare only classification definitions. Never call setupItem/setupWiki/
+     * setupIntegration in maintenance-only mode: those construct live machines,
+     * register handlers, menus and tickers before private SQL is reconciled.
+     */
+    public static int setupDoctorMaintenanceDefinitions() {
+        return com.ytdd9527.networksexpansion.utils.databases.DrawerMaintenanceDefinitions
+            .registerSterileDefinitions(Networks.getInstance());
+    }
+
     public static void setupAll() {
         setupItem();
         setupWiki();
