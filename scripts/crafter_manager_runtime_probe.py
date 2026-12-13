@@ -80,6 +80,7 @@ def main():
     (work / "eula.txt").write_text("eula=true\n")
     (work / "server.properties").write_text("online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\n"
                                            "level-name=fixture\nlevel-type=minecraft:flat\n"
+                                           "generator-settings={\"layers\":[{\"height\":1,\"block\":\"minecraft:bedrock\"},{\"height\":2,\"block\":\"minecraft:dirt\"},{\"height\":1,\"block\":\"minecraft:grass_block\"}],\"biome\":\"minecraft:plains\"}\n"
                                            "generate-structures=false\nview-distance=2\nsimulation-distance=2\n")
     (work / "inputs.json").write_text(json.dumps({
         "minecraft_version": version,

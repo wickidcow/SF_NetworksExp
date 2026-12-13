@@ -495,7 +495,7 @@ public class CrafterManager extends NetworkObject {
             loc.getBlockX(),
             loc.getBlockY(),
             loc.getBlockZ()));
-        list.add(String.format(Lang.getString("messages.normal-operation.manager.advance"), data.advance() ? Lang.getString("messages.normal-operation.manager.yes") : Lang.getString("messages.normal-operation.manager.no")));
+        list.add(String.format(Lang.getString("messages.normal-operation.manager.advance"), data.advance() ? Lang.getString("messages.normal-operation.manager.true") : Lang.getString("messages.normal-operation.manager.false")));
         list.add(String.format(Lang.getString("messages.normal-operation.manager.crafter_type"), data.craftType().translate()));
         list.add("");
         list.addAll(Lang.getStringList("messages.normal-operation.manager.crafter-manager-click-behavior"));
