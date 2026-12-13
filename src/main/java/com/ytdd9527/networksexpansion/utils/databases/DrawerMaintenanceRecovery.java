@@ -4,10 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
-import java.util.HexFormat;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 
@@ -112,6 +109,10 @@ final class DrawerMaintenanceRecovery {
                 || !Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Invalid or unowned interrupted drawer receipt marker");
         }
+        // Validate canonical format, checksum and *this exact grant* before
+        // opening JDBC. Malformed, foreign and truncated .tmp evidence never
+        // reaches SQL, even for read-only classification.
+        String digest = DrawerTextureReceipt.verifiedMarkerDigest(marker, authorization);
         boolean activeMissing = Files.notExists(active, LinkOption.NOFOLLOW_LINKS);
         if (!activeMissing && !Files.isRegularFile(active, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Invalid active drawer receipt beside temporary evidence");
@@ -120,7 +121,6 @@ final class DrawerMaintenanceRecovery {
             // An archived committed marker has a known SHA256-named sibling.
             // Do not trust that sibling's bytes or links: the lower resolver
             // validates its identity, exact SQL after-state and file durability.
-            String digest = markerDigest(marker);
             Path archive = active.resolveSibling(active.getFileName() + ".archive-" + digest);
             if (Files.notExists(archive, LinkOption.NOFOLLOW_LINKS)) {
                 // ALL_BEFORE: publication had not yet supplied the active name.
@@ -147,23 +147,4 @@ final class DrawerMaintenanceRecovery {
         }
     }
 
-    private static String markerDigest(Path marker) throws IOException {
-        final int maximum = 32 * 1024 * 1024;
-        if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)
-                || Files.size(marker) == 0 || Files.size(marker) > maximum) {
-            throw new IOException("Invalid interrupted drawer receipt length");
-        }
-        byte[] bytes;
-        try (var in = Files.newInputStream(marker, LinkOption.NOFOLLOW_LINKS)) {
-            bytes = in.readNBytes(maximum + 1);
-        }
-        if (bytes.length == 0 || bytes.length > maximum) {
-            throw new IOException("Oversized interrupted drawer receipt");
-        }
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
-    }
 }

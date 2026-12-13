@@ -383,6 +383,22 @@ final class DrawerTextureReceipt {
         return result;
     }
 
+    /**
+     * Verify the complete canonical receipt and its exact current Doctor
+     * authorization before a maintenance worker opens any SQLite connection.
+     * A filename, archive digest or marker alone never supplies grant authority.
+     * This is a read-only bounded payload check; SQL and persistent identity are
+     * independently reverified by the recovery layer before retiring a marker.
+     */
+    static String verifiedMarkerDigest(Path marker, String authorization) throws IOException {
+        requireAuthorization(authorization);
+        Receipt receipt = read(marker);
+        if (!authorization.equals(receipt.authorization())) {
+            throw new IOException("Interrupted drawer marker belongs to another Doctor authorization");
+        }
+        return sha(encode(receipt));
+    }
+
     private static Receipt read(Path path) throws IOException {
         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > MAX_BYTES) {
             throw new IOException("Missing or oversized ordinary drawer texture receipt");

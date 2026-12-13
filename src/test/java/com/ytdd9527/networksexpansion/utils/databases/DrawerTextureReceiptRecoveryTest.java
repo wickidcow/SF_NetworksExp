@@ -577,4 +577,29 @@ class DrawerTextureReceiptRecoveryTest {
         assertArrayEquals(evidence, Files.readAllBytes(marker(db)));
         assertThrows(SQLException.class, () -> DrawerTextureStartupGuard.requireClear(db.getParent()));
     }
+
+    @Test void foreignOrCorruptTemporaryReceiptNeverOpensSqlBeforeRefusal() throws Exception {
+        for (String kind : List.of("foreign", "corrupt")) {
+            Path db = seed("early-marker-refusal-" + kind, true);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            Files.copy(receipt(db), marker(db));
+            if (kind.equals("corrupt")) {
+                Files.writeString(marker(db), "not a canonical Networks texture receipt");
+            }
+            byte[] markerEvidence = Files.readAllBytes(marker(db));
+            List<String> amounts = stock(db), items = templates(db);
+            var opened = new AtomicInteger();
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertThrows(IOException.class, () -> DrawerMaintenanceRecovery.reconcileActive(() -> {
+                    opened.incrementAndGet();
+                    return open(db);
+                }, lease, () -> true, db, kind.equals("foreign") ? "b".repeat(64) : AUTHORIZATION));
+            }
+            assertEquals(0, opened.get(), "Untrusted temporary receipt never reaches JDBC");
+            assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+            assertArrayEquals(markerEvidence, Files.readAllBytes(marker(db)));
+            assertEquals(amounts, stock(db));
+            assertEquals(items, templates(db));
+        }
+    }
 }
