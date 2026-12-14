@@ -54,8 +54,13 @@ final class DrawerTextureRowUpdate {
 
     /** Read-only classification, not permission to replay or discard a receipt. */
     static ReceiptState inspectInTransaction(Connection connection, List<Change> proposed) throws SQLException {
+        return inspectInTransaction(connection, proposed, false);
+    }
+
+    static ReceiptState inspectInTransaction(Connection connection, List<Change> proposed, boolean sqlReceipts)
+            throws SQLException {
         List<Change> changes = checkedChanges(connection, proposed);
-        DrawerTextureSchemaGuard.requireSupported(connection);
+        DrawerTextureSchemaGuard.requireSupported(connection, sqlReceipts);
         boolean sawBefore = false;
         boolean sawAfter = false;
         try (PreparedStatement read = connection.prepareStatement(READ)) {
@@ -71,11 +76,16 @@ final class DrawerTextureRowUpdate {
     }
 
     static void applyInTransaction(Connection connection, List<Change> proposed) throws SQLException {
+        applyInTransaction(connection, proposed, false);
+    }
+
+    static void applyInTransaction(Connection connection, List<Change> proposed, boolean sqlReceipts)
+            throws SQLException {
         List<Change> changes = checkedChanges(connection, proposed);
         Savepoint savepoint = connection.setSavepoint();
         boolean attemptedWrite = false;
         try {
-            DrawerTextureSchemaGuard.requireSupported(connection);
+            DrawerTextureSchemaGuard.requireSupported(connection, sqlReceipts);
             try (PreparedStatement read = connection.prepareStatement(READ);
                  PreparedStatement update = connection.prepareStatement(UPDATE)) {
                 for (Change change : changes) requireRow(read, change.id(), change.before());

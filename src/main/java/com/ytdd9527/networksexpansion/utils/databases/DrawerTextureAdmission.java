@@ -23,9 +23,14 @@ final class DrawerTextureAdmission {
     private DrawerTextureAdmission() { }
 
     static void requireSupported(Connection connection, Path amountJournal, Path templateJournal) throws SQLException {
+        requireSupported(connection, amountJournal, templateJournal, false);
+    }
+
+    static void requireSupported(Connection connection, Path amountJournal, Path templateJournal, boolean sqlReceipts)
+            throws SQLException {
         requireAbsent(amountJournal);
         requireAbsent(templateJournal);
-        DrawerTextureSchemaGuard.requireSupported(connection);
+        DrawerTextureSchemaGuard.requireSupported(connection, sqlReceipts);
         requireTemplateBudget(connection, 0);
         requireLedgerBudget(connection);
         requireNoRow(connection, "SELECT 1 FROM main.ItemStack WHERE " + invalidInt("ItemID")

@@ -432,7 +432,13 @@ final class DrawerTextureReceipt {
         try (var stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
             raw = stream.readNBytes(MAX_BYTES + 1);
         }
-        if (raw.length > MAX_BYTES) throw new IOException("Drawer texture receipt exceeds bound");
+        return decode(raw);
+    }
+
+    private static Receipt decode(byte[] raw) throws IOException {
+        if (raw == null || raw.length == 0 || raw.length > MAX_BYTES) {
+            throw new IOException("Drawer texture receipt exceeds bound");
+        }
         String[] lines = new String(raw, StandardCharsets.UTF_8).split("\n", -1);
         boolean folded = FOLDED_HEADER.equals(lines[0]);
         if (lines.length < 8 || lines.length > MAX_ROWS + 7 || !(folded || HEADER.equals(lines[0]))
@@ -455,6 +461,37 @@ final class DrawerTextureReceipt {
             lines[3], lines[4], checkedChanges(changes));
         if (!MessageDigest.isEqual(raw, encode(receipt))) throw new IOException("Drawer texture receipt checksum differs");
         return receipt;
+    }
+
+    /** Canonical v1/v2 SQL receipt bytes. No mutation or filesystem publication. */
+    static byte[] sqlPayload(Connection connection, Path database, String authorization,
+            List<DrawerTextureRowUpdate.Change> proposed) throws IOException, SQLException {
+        requireAuthorization(authorization);
+        var changes = checkedChanges(proposed);
+        if (DrawerTextureRowUpdate.inspectInTransaction(connection, changes, true)
+                != DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE) {
+            throw new SQLException("SQL drawer receipt requires exact before rows");
+        }
+        return encode(new Receipt(databaseIdentity(connection, database), authorization,
+            snapshot(connection, changes), changes));
+    }
+
+    record SqlEvidence(String beforeLedger, List<DrawerTextureRowUpdate.Change> changes) {
+        SqlEvidence {
+            changes = List.copyOf(changes);
+        }
+    }
+
+    /** Shared codec and exact original database/grant binding. */
+    static SqlEvidence sqlEvidence(Connection connection, Path database, String authorization, byte[] bytes)
+            throws IOException, SQLException {
+        requireAuthorization(authorization);
+        Receipt receipt = decode(bytes);
+        if (!receipt.authorization().equals(authorization)
+                || !receipt.database().equals(databaseIdentity(connection, database))) {
+            throw new IOException("SQL drawer receipt belongs to another database or grant");
+        }
+        return new SqlEvidence(receipt.snapshot(), receipt.changes());
     }
 
     private static Path temporary(Path target) {

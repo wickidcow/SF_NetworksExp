@@ -28,6 +28,19 @@ final class DrawerTextureSchemaGuard {
     private DrawerTextureSchemaGuard() { }
 
     static void requireSupported(Connection connection) throws SQLException {
+        requireSupported(connection, false);
+    }
+
+    /** Explicit opt-in schema mode; the original file receipt schema remains exact. */
+    static void requireSupported(Connection connection, boolean sqlReceipts) throws SQLException {
+        Map<String, ObjectSpec> expectedObjects = EXPECTED;
+        if (sqlReceipts) {
+            expectedObjects = new java.util.HashMap<>(EXPECTED);
+            expectedObjects.put(DrawerSqlReceiptStore.PASS_TABLE, new ObjectSpec("table",
+                DrawerSqlReceiptStore.PASS_TABLE, DrawerSqlReceiptStore.PASS_DDL));
+            expectedObjects.put(DrawerSqlReceiptStore.BATCH_TABLE, new ObjectSpec("table",
+                DrawerSqlReceiptStore.BATCH_TABLE, DrawerSqlReceiptStore.BATCH_DDL));
+        }
         if (connection.getAutoCommit()) {
             throw new SQLException("Drawer schema verification requires the caller transaction");
         }
@@ -63,7 +76,7 @@ final class DrawerTextureSchemaGuard {
             try (var schema = statement.executeQuery("SELECT type, name, tbl_name, sql FROM main.sqlite_master")) {
                 while (schema.next()) {
                     String name = schema.getString("name");
-                    ObjectSpec expected = EXPECTED.get(name);
+                    ObjectSpec expected = expectedObjects.get(name);
                     if (expected == null || !seen.add(name) || !expected.type().equals(schema.getString("type"))
                         || !expected.table().equals(schema.getString("tbl_name"))
                         || !java.util.Objects.equals(normalize(expected.sql()), normalize(schema.getString("sql")))) {
@@ -71,7 +84,7 @@ final class DrawerTextureSchemaGuard {
                     }
                 }
             }
-            if (!seen.equals(EXPECTED.keySet())) throw new SQLException("Incomplete drawer schema");
+            if (!seen.equals(expectedObjects.keySet())) throw new SQLException("Incomplete drawer schema");
         }
     }
 
