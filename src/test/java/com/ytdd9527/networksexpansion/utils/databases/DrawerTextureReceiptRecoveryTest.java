@@ -578,6 +578,39 @@ class DrawerTextureReceiptRecoveryTest {
         assertThrows(SQLException.class, () -> DrawerTextureStartupGuard.requireClear(db.getParent()));
     }
 
+    @Test void foreignActiveReceiptIsRejectedBeforeOpeningSql() throws Exception {
+        Path db = seed("active-foreign-early", false);
+        byte[] evidence = Files.readAllBytes(receipt(db));
+        var opened = new AtomicInteger();
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertThrows(IOException.class, () -> DrawerMaintenanceRecovery.reconcileActive(() -> {
+                opened.incrementAndGet(); return open(db);
+            }, lease, () -> true, db, "b".repeat(64)));
+            assertEquals(0, opened.get());
+            assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+        }
+    }
+
+    @Test void firstClassificationConnectionIsReadOnlyAndUsesExactlyThreeReadbacks() throws Exception {
+        for (boolean committed : List.of(false, true)) {
+            Path db = seed("active-readback-" + committed, committed);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            List<String> amounts = stock(db), items = templates(db);
+            var opened = new AtomicInteger();
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertTrue(DrawerMaintenanceRecovery.reconcileActive(() -> {
+                    opened.incrementAndGet();
+                    return open(db);
+                }, lease, () -> true, db, AUTHORIZATION));
+                assertEquals(3, opened.get());
+                assertArrayEquals(evidence, Files.readAllBytes(resolvedArchive(db, evidence)));
+                assertEquals(amounts, stock(db));
+                assertEquals(items, templates(db));
+                assertTrue(lease.owns(db.getParent()));
+            }
+        }
+    }
+
     @Test void foreignOrCorruptTemporaryReceiptNeverOpensSqlBeforeRefusal() throws Exception {
         for (String kind : List.of("foreign", "corrupt")) {
             Path db = seed("early-marker-refusal-" + kind, true);

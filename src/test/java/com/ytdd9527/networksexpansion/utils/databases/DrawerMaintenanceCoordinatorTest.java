@@ -140,7 +140,9 @@ class DrawerMaintenanceCoordinatorTest {
         int durable = worker.indexOf("DrawerTextureReceiptFiles.forceDirectory(database.getParent())");
         int jdbc = worker.indexOf("Class.forName(");
         int recovery = worker.indexOf("DrawerMaintenanceRecovery.reconcileActive(");
-        assertTrue(check >= 0 && durable > check && jdbc > durable && recovery > jdbc);
+        int backup = worker.indexOf("DrawerDoctorMaintenanceBackup.create(");
+        assertTrue(check >= 0 && durable > check && backup > durable && jdbc > backup && recovery > jdbc);
+        assertTrue(worker.contains("?mode=rw"), "Never create an empty replacement drawer database");
     }
 
     @Test

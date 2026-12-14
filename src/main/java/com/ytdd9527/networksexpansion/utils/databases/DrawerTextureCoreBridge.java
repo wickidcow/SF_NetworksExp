@@ -194,6 +194,15 @@ final class DrawerTextureCoreBridge {
         return retirementAcknowledged != null;
     }
 
+    /** Register only when all classification, progress and retirement capabilities are present. */
+    void requireStartupMaintenanceContract() {
+        requirePrimary();
+        if (classify == null || reportProgress == null || retirementAcknowledged == null
+                || startupObservation() == DrawerTextureStartupObservation.Status.UNAVAILABLE) {
+            throw new IllegalStateException("Exact Slimefun Doctor startup maintenance contract is unavailable");
+        }
+    }
+
     boolean register(Consumer<Grant> callback) {
         requirePrimary();
         Objects.requireNonNull(callback);

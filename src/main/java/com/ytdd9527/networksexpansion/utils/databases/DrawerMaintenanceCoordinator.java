@@ -76,6 +76,7 @@ public final class DrawerMaintenanceCoordinator {
         if (!bridge.supportsRetirementAcknowledgement()) {
             throw new IllegalStateException("Core lacks the Networks drawer retirement acknowledgement contract");
         }
+        bridge.requireStartupMaintenanceContract();
         if (!generation.enterMaintenanceOnly()) {
             throw new IllegalStateException("Cannot reuse a Networks startup generation for maintenance");
         }
@@ -180,14 +181,28 @@ public final class DrawerMaintenanceCoordinator {
                 throw new IOException("Networks maintenance grant is no longer fresh");
             }
             DrawerTextureReceiptFiles.forceDirectory(database.getParent());
+            Thread currentWorker = Thread.currentThread();
+            java.util.function.BooleanSupplier current = () -> generation.isMaintenanceCurrent()
+                    && !currentWorker.isInterrupted() && grant.authorized()
+                    && lease.owns(database.getParent()) && binding.isCurrent();
+            // Back up before the first recovery connection or transaction, even
+            // when ordinary startup backups are disabled. Do not prune old receipts.
+            Path backup = DrawerDoctorMaintenanceBackup.create(database, lease, current);
+            owner.getLogger().warning("Verified independent Networks Doctor drawer backup: " + backup);
+            if (!current.getAsBoolean()) throw new IOException("Drawer owner lost before opening maintenance SQL");
             Class.forName("org.sqlite.JDBC");
-            DrawerTextureTransaction.ConnectionFactory factory =
-                    () -> DriverManager.getConnection("jdbc:sqlite:" + database);
+            DrawerTextureTransaction.ConnectionFactory factory = () -> {
+                if (!generation.isMaintenanceCurrent() || currentWorker.isInterrupted()
+                        || !lease.owns(database.getParent()) || !binding.isCurrent()) {
+                    throw new SQLException("Drawer maintenance connection ownership lost");
+                }
+                // Existing database only, including the independent readback
+                // after grant retirement; never create a replacement database.
+                return DriverManager.getConnection("jdbc:sqlite:" + database.toUri().toASCIIString() + "?mode=rw");
+            };
             if (DrawerMaintenanceRecovery.reconcileActive(
                     factory, lease,
-                    () -> generation.isMaintenanceCurrent()
-                            && !Thread.currentThread().isInterrupted() && grant.authorized(),
-                    database, grant.authorization())) {
+                    current, database, grant.authorization())) {
                 owner.getLogger().warning("Networks resumed an exact before/after drawer receipt "
                         + "without replaying SQL; new numeric review starts from verified saved rows.");
             }
