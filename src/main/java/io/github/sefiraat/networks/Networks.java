@@ -79,6 +79,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     private LocalizationService localizationService;
     private long slimefunTickCount;
     private boolean startupComplete;
+    private boolean ordinaryStartupSelected;
     private String startupStage = "not started";
     private DrawerMaintenanceCoordinator drawerMaintenance;
 
@@ -131,16 +132,13 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         instance = this;
         ID.beginStartup();
         startupComplete = false;
+        ordinaryStartupSelected = false;
         NetworksDoctor.resetRuntimeState();
         TransferAudit.reset();
 
         try {
-            startupStage = "loading configuration and language";
-            saveDefaultConfig();
+            // Inspect the saved policy before any configuration or language publication.
             LocalizationService.clearRuntimeCache();
-            loadLanguage();
-            superHead();
-
             startupStage = "checking Slimefun core and runtime compatibility";
             compatibilityReport = RuntimeCompatibility.inspect(this);
             logCompatibility(compatibilityReport);
@@ -151,15 +149,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 return;
             }
 
-            environmentCheck();
-            getLogger().info(getLocalizationService().getString("messages.startup.loaded-language"));
-            getLogger().info(getLocalizationService().getString("messages.startup.getting-config"));
-            getLogger().info(getLocalizationService().getString("messages.startup.trying-auto-update"));
-
-            startupStage = "configuring controller runtime safety";
-            NetworkController.configureRuntimeSafety(this);
-
-            // Do not instantiate SupportedPluginManager before maintenance
+             // Do not instantiate SupportedPluginManager before maintenance
             // selection: its constructor schedules deferred integration tasks.
             // A maintenance-only boot must not schedule *any* normal workers.
             // A PENDING core numeric pass is not permission to launch normal
@@ -169,7 +159,11 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             // an initial /sf doctor rp sync/refresh without ordinary gameplay.
             startupStage = "inspecting core Networks drawer maintenance checkpoint";
             drawerMaintenance = DrawerMaintenanceCoordinator.enterIfNeeded(
-                this, generation, getConfig().getBoolean("database.doctor-maintenance-only", false));
+                this, generation, getConfig().getBoolean("database.doctor-maintenance-only", false),
+                () -> {
+                    loadLanguage(false);
+                    environmentCheck();
+                });
             if (drawerMaintenance != null) {
                 startupStage = "maintenance-only";
                 getLogger().warning("Networks is running in drawer Doctor maintenance-only mode. "
@@ -179,6 +173,22 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                     + "and restart before admitting players.");
                 return;
             }
+
+            ordinaryStartupSelected = true;
+            startupStage = "loading configuration and language";
+            saveDefaultConfig();
+            loadLanguage(true);
+            // Compatibility inspection already loaded the pre-migration config.
+            // Read the normal-startup defaults/migrations after they are saved.
+            reloadConfig();
+            superHead();
+            environmentCheck();
+            getLogger().info(getLocalizationService().getString("messages.startup.loaded-language"));
+            getLogger().info(getLocalizationService().getString("messages.startup.getting-config"));
+            getLogger().info(getLocalizationService().getString("messages.startup.trying-auto-update"));
+
+            startupStage = "configuring controller runtime safety";
+            NetworkController.configureRuntimeSafety(this);
 
             startupStage = "detecting optional integrations";
             supportedPluginManager = new SupportedPluginManager();
@@ -259,7 +269,10 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     @Override
     public void onDisable() {
         DrawerStartupGeneration generation = drawerStartupGeneration;
-        boolean wasMaintenanceOnly = generation != null && generation.isMaintenanceCurrent();
+        // A failed or retired maintenance generation must not be mistaken for
+        // an ordinary boot during shutdown.
+        boolean wasMaintenanceOnly = !ordinaryStartupSelected
+            || (generation != null && generation.isMaintenanceCurrent());
         if (generation != null) generation.retireStopping();
         DrawerMaintenanceCoordinator maintenance = drawerMaintenance;
         if (maintenance != null) {
@@ -285,7 +298,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             if (!wasMaintenanceOnly && configManager != null && configManager.isNetworksExpansionEnabled()) {
                 ID.saveId();
             }
-            if (configManager != null) {
+            if (!wasMaintenanceOnly && configManager != null) {
                 configManager.saveAll();
             }
         } catch (Throwable throwable) {
@@ -355,6 +368,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         }
         startupComplete = false;
         startupStage = "disabled";
+        ordinaryStartupSelected = false;
         listenerManager = null;
         supportedPluginManager = null;
         configManager = null;
@@ -381,15 +395,18 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         getServer().getPluginManager().disablePlugin(this);
     }
 
-    private void loadLanguage() {
+    private void loadLanguage(boolean writable) {
         getLogger().info("Loading language");
-        configManager = new ConfigManager();
-        localizationService = new LocalizationService(this);
+        configManager = new ConfigManager(writable);
+        localizationService = new LocalizationService(this, "lang", writable);
         String language = configManager.getLanguage();
         try {
             localizationService.addLanguage(language);
             getLogger().info("Language " + language + " loaded successfully.");
         } catch (ClassCastException | IllegalArgumentException | YAMLException exception) {
+            if (!writable) {
+                throw new IllegalStateException("Cannot read maintenance language without modifying it", exception);
+            }
             getLogger().log(Level.WARNING, "Failed to load language " + language, exception);
         }
 

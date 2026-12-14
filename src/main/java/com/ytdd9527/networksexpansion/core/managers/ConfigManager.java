@@ -21,9 +21,17 @@ public class ConfigManager {
     private static final String LEGACY_CONFIG_VERSION_1_1 = "2.1.112-legacy-1.1";
 
     private boolean warnedAsyncTickerOverride;
+    private final boolean writable;
 
     public ConfigManager() {
-        setupDefaultConfig();
+        this(true);
+    }
+
+    public ConfigManager(boolean writable) {
+        this.writable = writable;
+        if (writable) {
+            setupDefaultConfig();
+        }
     }
 
     private void setupDefaultConfig() {
@@ -219,6 +227,9 @@ public class ConfigManager {
     }
 
     public void set(@NotNull String path, @NotNull Object value) {
+        if (!writable) {
+            throw new IllegalStateException("Networks maintenance configuration is read-only");
+        }
         Networks.getInstance().getConfig().set(path, value);
     }
 

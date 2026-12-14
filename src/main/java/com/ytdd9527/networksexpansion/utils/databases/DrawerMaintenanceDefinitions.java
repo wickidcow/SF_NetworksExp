@@ -7,7 +7,9 @@ import io.github.sefiraat.networks.slimefun.NetworksSlimefunItemStacks;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
+import io.github.thebusybiscuit.slimefun4.api.items.ItemState;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
+import io.github.thebusybiscuit.slimefun4.core.attributes.NotConfigurable;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -91,7 +93,10 @@ public final class DrawerMaintenanceDefinitions {
         ItemGroup privateGroup = new ItemGroup(
                 new NamespacedKey(owner, "networks_doctor_maintenance_only"),
                 new ItemStack(Material.BARRIER));
-        int count = 0;
+        // Ordinary registration writes Items.yml defaults and reads gameplay
+        // flags back from that file. Explicitly admit only previously enabled IDs.
+        var prepared = new ArrayList<SterileItem>(definitions.size());
+        int deferred = 0;
         for (SlimefunItemStack official : definitions) {
             if (!Networks.isDrawerMaintenanceOnly() || !Bukkit.isPrimaryThread()) {
                 throw new IllegalStateException("Networks maintenance generation retired during definition setup");
@@ -107,12 +112,29 @@ public final class DrawerMaintenanceDefinitions {
             if (!id.equals(storedId) || detached.getType().isAir() || detached.getAmount() != 1) {
                 throw new IllegalStateException("Networks Doctor template is not an exact Slimefun ID: " + id);
             }
-            var shadow = new SterileItem(privateGroup, detached, id);
-            shadow.setHidden(true);
-            shadow.setUseableInWorkbench(false);
+            if (!maintenanceConfiguredEnabled(Slimefun.getItemCfg().getValue(id + ".enabled"))) {
+                deferred++;
+                continue;
+            }
+            prepared.add(new SterileItem(privateGroup, detached, id));
+        }
+        if (deferred > 0) {
+            owner.getLogger().warning("Networks Doctor deferred " + deferred
+                    + " definition(s) without an explicit enabled item setting; "
+                    + "their private stock remains unclassified and cannot authorize completion.");
+        }
+        int count = 0;
+        for (SterileItem shadow : prepared) {
+            String id = shadow.getId();
+            if (!Networks.isDrawerMaintenanceOnly() || !Bukkit.isPrimaryThread()
+                    || SlimefunItem.getById(id) != null
+                    || !maintenanceConfiguredEnabled(Slimefun.getItemCfg().getValue(id + ".enabled"))) {
+                throw new IllegalStateException("Networks Doctor definition admission changed: " + id);
+            }
             shadow.register(owner);
-            if (SlimefunItem.getById(id) != shadow || shadow.getState()
-                    == io.github.thebusybiscuit.slimefun4.api.items.ItemState.UNREGISTERED
+            if (SlimefunItem.getById(id) != shadow || shadow.getState() != ItemState.ENABLED
+                    || !shadow.isHidden() || shadow.isUseableInWorkbench()
+                    || shadow.isEnchantable() || shadow.isDisenchantable()
                     || Slimefun.getRegistry().getTickerBlocks().contains(id)
                     || Slimefun.getRegistry().getMenuPresets().containsKey(id)) {
                 throw new IllegalStateException("Networks Doctor definition acquired gameplay handlers: " + id);
@@ -148,10 +170,23 @@ public final class DrawerMaintenanceDefinitions {
         }
     }
 
+    static boolean maintenanceConfiguredEnabled(Object saved) {
+        return Boolean.TRUE.equals(saved);
+    }
+
     /** Never invoke preRegister on a live machine subclass. No handlers or recipes. */
-    private static final class SterileItem extends SlimefunItem {
+    private static final class SterileItem extends SlimefunItem implements NotConfigurable {
         private SterileItem(ItemGroup group, ItemStack template, String id) {
             super(group, template, id, RecipeType.NULL, new ItemStack[9]);
+            setHidden(true);
+            setUseableInWorkbench(false);
+            enchantable = false;
+            disenchantable = false;
+        }
+
+        @Override
+        public void load() {
+            // Never publish a guide entry or even a NULL recipe.
         }
     }
 }

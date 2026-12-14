@@ -50,7 +50,9 @@ public final class DrawerMaintenanceCoordinator {
      * pass, but older/missing/UNAVAILABLE core APIs never authorize SQL work.
      */
     public static DrawerMaintenanceCoordinator enterIfNeeded(
-            Networks owner, DrawerStartupGeneration generation, boolean requested) {
+            Networks owner, DrawerStartupGeneration generation, boolean requested,
+            Runnable prepareReadOnlyDefinitions) {
+        Objects.requireNonNull(prepareReadOnlyDefinitions);
         if (owner == null || generation == null || !owner.isEnabled() || !Bukkit.isPrimaryThread()
                 || owner != Networks.getInstance()) {
             throw new IllegalStateException("Networks maintenance startup requires its primary-thread owner");
@@ -71,6 +73,9 @@ public final class DrawerMaintenanceCoordinator {
             throw new IllegalStateException("Networks core maintenance API is incompatible", failure);
         }
         if (!shouldEnterMaintenance(requested, status)) return null;
+        if (!bridge.supportsRetirementAcknowledgement()) {
+            throw new IllegalStateException("Core lacks the Networks drawer retirement acknowledgement contract");
+        }
         if (!generation.enterMaintenanceOnly()) {
             throw new IllegalStateException("Cannot reuse a Networks startup generation for maintenance");
         }
@@ -89,6 +94,11 @@ public final class DrawerMaintenanceCoordinator {
             if (!held.owns(directory) || !binding.isCurrent()) {
                 throw new IOException("Networks private drawer DB ownership changed before maintenance registration");
             }
+            // Refuse unsupported directory durability before registering an owner
+            // that could cause core to persist a new pending checkpoint.
+            DrawerTextureReceiptFiles.forceDirectory(directory);
+            // Only maintenance admission may initialize read-only template inputs.
+            prepareReadOnlyDefinitions.run();
             // Prepare the *actual* known Slimefun item IDs via sterile templates.
             // No original machine or add-on integration class is instantiated.
             int count = SetupUtil.setupDoctorMaintenanceDefinitions();
@@ -135,6 +145,11 @@ public final class DrawerMaintenanceCoordinator {
             grant.close();
             throw new IllegalStateException("Networks drawer maintenance grant is not current");
         }
+        if (!grant.supportsRetirementAcknowledgement() || grant.isRetirementAcknowledged()
+                || !grant.authorized()) {
+            grant.close();
+            throw new IllegalStateException("Networks drawer maintenance requires a fresh retirement contract");
+        }
         Thread task = new Thread(() -> executeGrant(grant), "Networks-Drawer-Doctor-Maintenance");
         task.setDaemon(true);
         if (!worker.compareAndSet(null, task)) {
@@ -158,6 +173,13 @@ public final class DrawerMaintenanceCoordinator {
             // This dedicated factory is intentionally NOT the ordinary
             // DataSource/QueryQueue. All connections are bounded to the one
             // leased database and SQL receipts are checked by the worker.
+            // Recheck before recovery: an already retired or revoked grant must
+            // not even attempt to archive an existing receipt.
+            if (!grant.supportsRetirementAcknowledgement() || grant.isRetirementAcknowledged()
+                    || !grant.authorized()) {
+                throw new IOException("Networks maintenance grant is no longer fresh");
+            }
+            DrawerTextureReceiptFiles.forceDirectory(database.getParent());
             Class.forName("org.sqlite.JDBC");
             DrawerTextureTransaction.ConnectionFactory factory =
                     () -> DriverManager.getConnection("jdbc:sqlite:" + database);

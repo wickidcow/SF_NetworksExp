@@ -190,6 +190,10 @@ final class DrawerTextureCoreBridge {
         return (Boolean) invoke(pending, service, owner);
     }
 
+    boolean supportsRetirementAcknowledgement() {
+        return retirementAcknowledged != null;
+    }
+
     boolean register(Consumer<Grant> callback) {
         requirePrimary();
         Objects.requireNonNull(callback);

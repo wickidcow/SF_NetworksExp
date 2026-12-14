@@ -105,6 +105,52 @@ class DrawerMaintenanceCoordinatorTest {
         assertTrue(source.contains("restart before admitting players"));
     }
 
+    @Test
+    void maintenanceSelectionPrecedesNormalConfigAndLanguagePublication() throws IOException {
+        String enable = section(read("src/main/java/io/github/sefiraat/networks/Networks.java"),
+            "public void onEnable()", "public void onDisable()");
+        int inspect = enable.indexOf("DrawerMaintenanceCoordinator.enterIfNeeded(");
+        int readOnly = enable.indexOf("loadLanguage(false)");
+        int exit = enable.indexOf("return;", inspect);
+        assertTrue(inspect >= 0 && readOnly > inspect && exit > readOnly);
+        assertTrue(enable.indexOf("ordinaryStartupSelected = true") > exit);
+        assertTrue(enable.indexOf("saveDefaultConfig()") > exit);
+        assertTrue(enable.indexOf("loadLanguage(true)") > exit);
+        assertTrue(enable.indexOf("reloadConfig()") > enable.indexOf("loadLanguage(true)"));
+    }
+
+    @Test
+    void retirementContractAndDirectoryDurabilityPrecedeReceiptRecovery() throws IOException {
+        String source = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/"
+                + "DrawerMaintenanceCoordinator.java");
+        String startup = section(source, "public static DrawerMaintenanceCoordinator enterIfNeeded(",
+            "/** Pure admission decision.");
+        int contract = startup.indexOf("!bridge.supportsRetirementAcknowledgement()");
+        int force = startup.indexOf("DrawerTextureReceiptFiles.forceDirectory(directory)");
+        int prepare = startup.indexOf("prepareReadOnlyDefinitions.run()");
+        int definitions = startup.indexOf("SetupUtil.setupDoctorMaintenanceDefinitions()");
+        int register = startup.indexOf("bridge.register(coordinator::acceptGrant)");
+        assertTrue(contract >= 0 && force > contract && prepare > force
+            && definitions > prepare && register > definitions);
+        String accept = section(source, "private void acceptGrant(", "private void executeGrant(");
+        int fresh = accept.indexOf("!grant.supportsRetirementAcknowledgement()");
+        assertTrue(fresh >= 0 && accept.indexOf("new Thread(") > fresh);
+        String worker = section(source, "private void executeGrant(", "/** Only on disable,");
+        int check = worker.indexOf("!grant.supportsRetirementAcknowledgement()");
+        int durable = worker.indexOf("DrawerTextureReceiptFiles.forceDirectory(database.getParent())");
+        int jdbc = worker.indexOf("Class.forName(");
+        int recovery = worker.indexOf("DrawerMaintenanceRecovery.reconcileActive(");
+        assertTrue(check >= 0 && durable > check && jdbc > durable && recovery > jdbc);
+    }
+
+    @Test
+    void maintenanceRegistrationRequiresExactSavedBooleanTrue() {
+        assertTrue(DrawerMaintenanceDefinitions.maintenanceConfiguredEnabled(Boolean.TRUE));
+        for (Object denied : new Object[] {null, Boolean.FALSE, "true", 1, 0}) {
+            assertFalse(DrawerMaintenanceDefinitions.maintenanceConfiguredEnabled(denied));
+        }
+    }
+
     private static String read(String file) throws IOException {
         return Files.readString(Path.of(file));
     }

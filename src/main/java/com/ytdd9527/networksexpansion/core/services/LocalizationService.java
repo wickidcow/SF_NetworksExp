@@ -57,6 +57,7 @@ public class LocalizationService {
     private static final String MSG_ITEMSTACK_NULL = "ItemStack cannot be null";
     private static final String MSG_TEXTURE_NULL = "Texture cannot be null";
     private final @NotNull JavaPlugin plugin;
+    private final boolean writable;
     private final @NotNull String langFolderName;
     private final @NotNull File langFolder;
     private final @NotNull List<String> languages;
@@ -84,18 +85,24 @@ public class LocalizationService {
 
     @ParametersAreNonnullByDefault
     public LocalizationService(JavaPlugin plugin, String folderName) {
+        this(plugin, folderName, true);
+    }
+
+    @ParametersAreNonnullByDefault
+    public LocalizationService(JavaPlugin plugin, String folderName, boolean writable) {
+        this.writable = writable;
         this.languages = new LinkedList<>();
         this.langMap = new LinkedHashMap<>();
         Preconditions.checkArgument(plugin != null, "The plugin instance should not be null");
         Preconditions.checkArgument(folderName != null, "The folder name should not be null");
         this.plugin = plugin;
-        if (!plugin.getDataFolder().exists()) {
+        if (writable && !plugin.getDataFolder().exists()) {
             plugin.getDataFolder().mkdir();
         }
 
         this.langFolderName = folderName;
         this.langFolder = new File(plugin.getDataFolder(), folderName);
-        if (!this.langFolder.exists()) {
+        if (writable && !this.langFolder.exists()) {
             this.langFolder.mkdir();
         }
     }
@@ -145,7 +152,7 @@ public class LocalizationService {
         }
         File langFile = new File(this.langFolder, langFilename + ".yml");
         String resourcePath = this.langFolderName + "/" + langFilename + ".yml";
-        if (!langFile.exists()) {
+        if (writable && !langFile.exists()) {
             try {
                 this.plugin.saveResource(resourcePath, false);
             } catch (IllegalArgumentException var6) {
@@ -156,20 +163,28 @@ public class LocalizationService {
 
         try (InputStream resource = this.plugin.getResource(resourcePath)) {
             if (resource == null) {
+                if (!writable) {
+                    throw new IllegalStateException("Missing bundled maintenance language: " + resourcePath);
+                }
                 this.plugin.getLogger().log(Level.SEVERE,
                     "The language file " + resourcePath + " does not exist in jar file!");
                 return;
             }
             InputStreamReader defaultReader = new InputStreamReader(resource, StandardCharsets.UTF_8);
             FileConfiguration defaultConfig = YamlConfiguration.loadConfiguration(defaultReader);
-            Language language = new Language(langFilename, langFile, defaultConfig);
+            Language language = new Language(langFilename, langFile, defaultConfig, writable);
             if (migrateLegacyQuantumStorageNames(langFilename, language.getLang(), defaultConfig)) {
-                language.save();
+                if (writable) {
+                    language.save();
+                }
                 clearRuntimeCache();
             }
             this.langMap.put(langFilename, language);
             this.languages.add(langFilename);
         } catch (java.io.IOException exception) {
+            if (!writable) {
+                throw new IllegalStateException("Failed to read bundled maintenance language", exception);
+            }
             this.plugin.getLogger().log(Level.SEVERE, "Failed to close language resource " + resourcePath, exception);
         }
     }
