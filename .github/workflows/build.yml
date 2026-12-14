@@ -531,6 +531,43 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  drawer_sql_receipt_windows:
+    name: Windows native SQLite receipt transaction and crash controls
+    needs: compatibility
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v8
+        with:
+          name: slimefun-legacy-core
+          path: .ci/release-core
+      - name: Retrieve maintained JEG
+        shell: bash
+        run: bash scripts/download_jeg.sh
+      - name: Run actual JDBC and separate abruptly terminated child processes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $core = (Resolve-Path '.ci/release-core/Slimefun-Legacy-Core.jar').Path
+          $jeg = (Resolve-Path '.ci/jeg/SF_JustEnoughGuide2.1.67.jar').Path
+          .\gradlew.bat test --no-daemon "-PslimefunCoreJar=$core" "-PjegJar=$jeg" "-PstrictDeprecation=true" --tests '*DrawerSqlReceiptStoreTest' --tests '*DrawerSqlFinalizationGateTest'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: networks-windows-sql-receipt-tests
+          path: build/test-results/test/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 14
+
   native_drawer_doctor_pair:
     name: Qualify exact v84 core and current Networks native drawer migration
     needs: [build, paper26_3_compile]
@@ -538,7 +575,7 @@ jobs:
 
   publish:
     name: Publish validated immutable Networks release
-    needs: [compatibility, drawer_filesystem, paper26_3_compile, build, paper26_3_runtime, paper26_3_194_runtime, native_drawer_doctor_pair]
+    needs: [compatibility, drawer_filesystem, paper26_3_compile, build, paper26_3_runtime, paper26_3_194_runtime, native_drawer_doctor_pair, drawer_sql_receipt_windows]
     # The default success condition requires EVERY dependency, including native
     # probes, to succeed. Feature branches and pull requests can never publish.
     if: >-
