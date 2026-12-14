@@ -50,11 +50,18 @@ final class DrawerSqlReceiptStore {
         requireDigest(authorization);
         requireOwner(c, owned);
         DrawerTextureStartupGuard.requireClear(db.getParent());
+        DrawerTextureReceipt.requireSqlDatabase(c, db);
         initialize(c);
         admit(c, db, amounts, templates, owned);
         requireOtherPassAbsent(c, authorization);
         var existing = load(c, db, authorization, owned);
         if (existing != null) return existing;
+        try (var sql = c.createStatement();
+             var rows = sql.executeQuery("SELECT count(*) FROM main.NetworksDoctorPass")) {
+            if (!rows.next() || rows.getLong(1) >= MAX_BATCHES) {
+                throw new SQLException("SQL drawer pass archive limit reached; preserve evidence");
+            }
+        }
         String fingerprint = DrawerTextureReceipt.snapshot(c, List.of());
         try (var sql = c.prepareStatement(
                 "INSERT INTO main.NetworksDoctorPass (Authorization,Baseline,FinalLedger,State,ReceiptCount)"
@@ -211,8 +218,9 @@ final class DrawerSqlReceiptStore {
     }
 
     private static void admit(Connection c, Path db, Path amounts, Path templates,
-            BooleanSupplier owned) throws SQLException {
+            BooleanSupplier owned) throws SQLException, IOException {
         requireOwner(c, owned);
+        DrawerTextureReceipt.requireSqlDatabase(c, db);
         DrawerTextureStartupGuard.requireClear(db.getParent());
         DrawerTextureAdmission.requireSupported(c, amounts, templates, true);
         requireBudget(c, 0, null);

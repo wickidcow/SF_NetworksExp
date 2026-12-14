@@ -463,6 +463,11 @@ final class DrawerTextureReceipt {
         return receipt;
     }
 
+    /** Require exact original main file even for an empty SQL-owned pass. */
+    static void requireSqlDatabase(Connection connection, Path database) throws IOException, SQLException {
+        databaseIdentity(connection, database);
+    }
+
     /** Canonical v1/v2 SQL receipt bytes. No mutation or filesystem publication. */
     static byte[] sqlPayload(Connection connection, Path database, String authorization,
             List<DrawerTextureRowUpdate.Change> proposed) throws IOException, SQLException {

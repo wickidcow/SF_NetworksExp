@@ -193,6 +193,25 @@ class DrawerSqlReceiptStoreTest {
         assertThrows(SQLException.class, () -> verify(db));
     }
 
+    @Test void wrongDatabaseConnectionCannotCreateEvenAnEmptyPass() throws Exception {
+        Path db = seed();
+        Path foreign = Files.createDirectory(directory.resolve("other")).resolve("CargoStorageUnits.db");
+        try (var c = DriverManager.getConnection("jdbc:sqlite:" + foreign);
+             var sql = c.createStatement()) {
+            sql.execute("PRAGMA journal_mode=WAL");
+            sql.execute("CREATE TABLE Sentinel(Id INTEGER)");
+            sql.execute("INSERT INTO Sentinel VALUES(731)");
+        }
+        try (var c = transaction(foreign)) {
+            assertThrows(IOException.class, () -> DrawerSqlReceiptStore.beginOrResume(c, db,
+                amounts(db), templates(db), AUTH, () -> true));
+            c.rollback();
+        }
+        assertEquals("731", query(foreign, "SELECT Id FROM Sentinel"));
+        assertEquals("0", query(foreign, "SELECT count(*) FROM sqlite_master WHERE name='NetworksDoctorPass'"));
+        assertEquals("0", query(db, "SELECT count(*) FROM sqlite_master WHERE name='NetworksDoctorPass'"));
+    }
+
     @Test void refusesPartialAndUnexpectedSqlSchemas() throws Exception {
         Path db = seed();
         update(db, DrawerSqlReceiptStore.PASS_DDL);
