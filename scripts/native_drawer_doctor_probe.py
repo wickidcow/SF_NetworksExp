@@ -23,6 +23,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_HEAD = "3cb1302d8965ab8142cd633b852faf8c93bfdbee"
+# PR checkout used this merge commit; its tree is exactly CORE_HEAD.
+CORE_BUILT_COMMIT = "f4898309dc09da438c4d385c77259a923257399e"
+NETWORKS_HEAD = "8c4a3cc277c82d690c30cdfd38be24b86a0e54ed"
 PAPER_SHA256 = "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364"
 MAP_SHA256 = "b7f8a5c3fc7ff2d1f377c84c4d7792301fbc0dde313dc28da0a93abcdf01972c"
 OWNER = "00000000-0000-0000-0000-000000000084"
@@ -139,7 +142,7 @@ def main() -> None:
     parser.add_argument("--networks-sha256", required=True)
     args = parser.parse_args()
     require(args.core_head == CORE_HEAD, "Not the exact v84 integration source")
-    require(re.fullmatch(r"[0-9a-f]{40}", args.networks_head) is not None, "Networks source pin missing")
+    require(args.networks_head == NETWORKS_HEAD, "Not the exact successful Networks candidate")
     for path, digest in ((args.core, args.core_sha256), (args.networks, args.networks_sha256),
                          (args.server, PAPER_SHA256)):
         require(path.is_file() and zipfile.is_zipfile(path) and sha(path) == digest, f"Input SHA mismatch: {path}")
@@ -147,13 +150,23 @@ def main() -> None:
         require(hashlib.sha256(jar.read("item-models.yml")).hexdigest() == MAP_SHA256, "Exact v84 model map mismatch")
         properties = dict(line.split("=", 1) for line in jar.read("git.properties").decode().splitlines()
                           if line and not line.startswith("#") and "=" in line)
-        require(properties.get("git.source.commit") == CORE_HEAD
+        require(properties.get("git.source.commit") == CORE_BUILT_COMMIT
                 and properties.get("git.build.version") == "4.1.84", "Embedded exact v84 source/version mismatch")
     root = args.work_dir.resolve()
     root.mkdir(parents=True, exist_ok=False)
     java = args.java_home.resolve() / "bin/java"
     javac = args.java_home.resolve() / "bin/javac"
     shutil.copyfile(args.server, root / "server.jar")
+    with zipfile.ZipFile(args.server) as jar:
+        expected, url, name = jar.read("META-INF/download-context").decode().strip().split("\t")
+    require(re.fullmatch(r"[0-9a-f]{64}", expected) is not None
+            and Path(name).name == name and url.startswith("https://piston-data.mojang.com/"),
+            "Unexpected pinned Paperclip context")
+    cache = root / "cache"
+    cache.mkdir()
+    subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error", "--retry", "2",
+                    "--retry-all-errors", "--max-time", "240", url, "--output", str(cache / name)], check=True)
+    require(sha(cache / name) == expected, "Pinned Mojang input checksum differs")
     with (root / "bootstrap.log").open("w", encoding="utf-8") as log:
         subprocess.run([str(java), "-Dpaperclip.patchonly=true", "-jar", "server.jar"],
                        cwd=root, stdout=log, stderr=subprocess.STDOUT, timeout=240, check=True)
@@ -161,7 +174,7 @@ def main() -> None:
     require(bool(libraries), "Paper API libraries unavailable")
     classes = root / "probe-classes"
     classes.mkdir()
-    subprocess.run([str(javac), "--release", "21", "-cp",
+    subprocess.run([str(javac), "--release", "25", "-cp",
                     os.pathsep.join(map(str, [args.core.resolve(), args.networks.resolve(), *libraries])),
                     "-d", str(classes), str(ROOT / "tests/runtime/NativeDrawerDoctorProbe.java")],
                    timeout=180, check=True)
@@ -184,7 +197,8 @@ def main() -> None:
         '{"block":"minecraft:stone","height":2},{"block":"minecraft:grass_block","height":1}],'
         '"biome":"minecraft:plains"}\nspawn-protection=0\npause-when-empty-seconds=-1\n')
     (root / "bukkit.yml").write_text("settings:\n  allow-end: false\n")
-    evidence = {"core_head": args.core_head, "networks_head": args.networks_head,
+    evidence = {"core_head": args.core_head, "core_built_commit": CORE_BUILT_COMMIT,
+                "networks_head": args.networks_head, "mojang_sha256": expected,
                 "core_sha256": args.core_sha256, "networks_sha256": args.networks_sha256,
                 "server_sha256": PAPER_SHA256, "map_sha256": MAP_SHA256}
     manifest = root / "inputs.json"
