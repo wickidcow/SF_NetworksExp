@@ -523,7 +523,24 @@ class DrawerShutdownReceiptTest {
         DataStorage.checkpointPendingChangesForShutdown();
     }
 
+    /**
+     * These JDBC fixtures deliberately exercise the database-starting phase, including
+     * direct competing connection attempts and unresolved recovery. The plugin host is
+     * mocked, but the admission fence is real and freshly initialized for each boot.
+     * Full gameplay admission is covered separately; it must not bypass these guards.
+     */
+    static void beginFixtureDatabaseStartup() {
+        Networks plugin = Networks.getInstance();
+        DrawerDoctorLifecycle previous = plugin.getDrawerDoctorLifecycle();
+        if (previous != null) previous.revoke();
+        DrawerDoctorLifecycle lifecycle = new DrawerDoctorLifecycle();
+        lifecycle.checkpointClear();
+        lifecycle.beginDatabaseStartup();
+        when(plugin.getDrawerDoctorLifecycle()).thenReturn(lifecycle);
+    }
+
     private void openRuntime() throws Exception {
+        beginFixtureDatabaseStartup();
         queue = new QueryQueue();
         field("queryQueue").set(null, queue);
         source = new DataSource();

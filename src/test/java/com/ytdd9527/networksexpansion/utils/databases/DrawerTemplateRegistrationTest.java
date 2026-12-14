@@ -106,12 +106,7 @@ class DrawerTemplateRegistrationTest {
                 materialized.setItemMeta(wrapped.getItemMeta());
                 return first.isSimilar(materialized);
             });
-        queue = new QueryQueue();
-        field(Networks.class, "queryQueue").set(null, queue);
-        source = new DataSource();
-        field(Networks.class, "dataSource").set(null, source);
-        queue.startThread();
-        assertTrue(queue.awaitDrained(5_000));
+        openRuntime();
     }
 
     @AfterEach
@@ -967,6 +962,36 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void unadmittedDatabaseStartupRefusesBeforeCreatingAnyDirectory() throws Exception {
+        Networks plugin = Networks.getInstance();
+        DrawerDoctorLifecycle original = plugin.getDrawerDoctorLifecycle();
+        DrawerDoctorLifecycle lifecycle = new DrawerDoctorLifecycle();
+        Path untouched = directory.resolve("unadmitted-startup");
+        when(plugin.getDataFolder()).thenReturn(untouched.toFile());
+        when(plugin.getDrawerDoctorLifecycle()).thenReturn(lifecycle);
+        try {
+            assertAdmissionRefusedWithoutCreatingDirectory(untouched);
+            lifecycle.checkpointClear();
+            assertAdmissionRefusedWithoutCreatingDirectory(untouched);
+            lifecycle.beginDatabaseStartup();
+            lifecycle.admitGameplay();
+            assertAdmissionRefusedWithoutCreatingDirectory(untouched);
+            lifecycle.revoke();
+            assertAdmissionRefusedWithoutCreatingDirectory(untouched);
+            assertTrue(source.isOpen(), "Refusals must not close the existing fixture connection");
+        } finally {
+            when(plugin.getDataFolder()).thenReturn(directory.toFile());
+            when(plugin.getDrawerDoctorLifecycle()).thenReturn(original);
+        }
+    }
+
+    private void assertAdmissionRefusedWithoutCreatingDirectory(Path untouched) {
+        IllegalStateException failure = assertThrows(IllegalStateException.class, DataSource::new);
+        assertTrue(failure.getMessage().contains("Networks drawer admission refused"));
+        assertFalse(Files.exists(untouched), "No filesystem work is allowed before admission");
+    }
+
+    @Test
     void secondRuntimeCannotAcquireDrawerOwnerOrCreateBackup() throws Exception {
         assertTrue(source.isOpen());
         Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);
@@ -1024,6 +1049,7 @@ class DrawerTemplateRegistrationTest {
     }
 
     private void openRuntime() throws Exception {
+        DrawerShutdownReceiptTest.beginFixtureDatabaseStartup();
         queue = new QueryQueue();
         field(Networks.class, "queryQueue").set(null, queue);
         source = new DataSource();
