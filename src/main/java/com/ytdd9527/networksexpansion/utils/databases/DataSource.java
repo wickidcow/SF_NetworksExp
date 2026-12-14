@@ -105,14 +105,30 @@ public final class DataSource implements AutoCloseable {
         }
     }
 
+    /** Register the exact historical item alias before any drawer database is opened. */
+    public static void prepareTemplateCodec() {
+        DrawerTemplateCodec.registerLegacyAlias();
+    }
+
     @SuppressWarnings("deprecation")
     public static @NotNull String getBase64String(@NotNull ItemStack item) throws IOException {
+        boolean special = DrawerTemplateCodec.needsNativeSnapshot(item);
+        ItemStack snapshot = special ? DrawerTemplateCodec.detachExact(item) : item;
+        String encoded;
         try (ByteArrayOutputStream stream = new ByteArrayOutputStream();
              BukkitObjectOutputStream output = new BukkitObjectOutputStream(stream)) {
-            output.writeObject(item);
+            output.writeObject(snapshot);
             output.flush();
-            return Base64.getEncoder().encodeToString(stream.toByteArray());
+            encoded = Base64.getEncoder().encodeToString(stream.toByteArray());
         }
+        if (special) {
+            try {
+                DrawerTemplateCodec.requireExact(item, getItemStack(encoded));
+            } catch (ClassNotFoundException failure) {
+                throw new IOException("Networks drawer template roundtrip unavailable", failure);
+            }
+        }
+        return encoded;
     }
 
     @SuppressWarnings("deprecation")
@@ -180,8 +196,10 @@ public final class DataSource implements AutoCloseable {
 
     synchronized int getItemId(@NotNull ItemStack item) {
         requireIdentityAdmission();
+        // The old SlimefunItemStack clone can reapply its registered numeric
+        // model. Compare the caller's actual metadata, not that normalized copy.
         ItemStack clone = item.clone();
-        ItemStackWrapper wrapper = ItemStackWrapper.wrap(clone);
+        ItemStackWrapper wrapper = ItemStackWrapper.wrap(item);
         for (Map.Entry<Integer, ItemStack> entry : itemMap.entrySet()) {
             if (StackUtils.itemsMatch(entry.getValue(), wrapper)) {
                 return entry.getKey();
@@ -193,8 +211,12 @@ public final class DataSource implements AutoCloseable {
         // Known item types return above and never repeat this work on ordinary deposits.
         final String serialized;
         try {
+            boolean special = DrawerTemplateCodec.needsNativeSnapshot(item)
+                || DrawerTemplateCodec.needsNativeSnapshot(clone);
+            if (special) clone = DrawerTemplateCodec.detachExact(item);
             serialized = getBase64String(clone);
-        } catch (IOException exception) {
+            if (special) DrawerTemplateCodec.requireExact(item, getItemStack(serialized));
+        } catch (IOException | ClassNotFoundException exception) {
             throw new IllegalStateException("Could not serialize a new Networks drawer item template", exception);
         }
 
@@ -561,6 +583,7 @@ public final class DataSource implements AutoCloseable {
             throw new SQLException("Could not acquire exclusive Networks drawer database ownership", exception);
         }
         // Refuse before backup, schema changes, journal replay or cache publication.
+        DrawerMaintenanceCompletionFence.requireClear(dataPath);
         DrawerTextureStartupGuard.requireClear(dataPath);
         startupObservation.verify();
         databaseFile = dataPath.resolve("CargoStorageUnits.db");

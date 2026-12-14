@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: networks-${{ github.workflow }}-${{ github.ref }}
@@ -530,9 +531,14 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  native_drawer_doctor_pair:
+    name: Qualify exact v84 core and current Networks native drawer migration
+    needs: [build, paper26_3_compile]
+    uses: ./.github/workflows/native-drawer-doctor-pair.yml
+
   publish:
     name: Publish validated immutable Networks release
-    needs: [compatibility, drawer_filesystem, paper26_3_compile, build, paper26_3_runtime, paper26_3_194_runtime]
+    needs: [compatibility, drawer_filesystem, paper26_3_compile, build, paper26_3_runtime, paper26_3_194_runtime, native_drawer_doctor_pair]
     # The default success condition requires EVERY dependency, including native
     # probes, to succeed. Feature branches and pull requests can never publish.
     if: >-

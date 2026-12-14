@@ -3,13 +3,7 @@ name: Exact v84 Networks Doctor native pairing
 # Dedicated candidate validation. This workflow does not publish releases,
 # change production files, or rebuild the qualified Slimefun core.
 on:
-  push:
-    branches: [validation/v84-doctor-admission-boundary-20261214]
-    paths:
-      - '.github/workflows/native-drawer-doctor-pair.yml'
-      - 'scripts/native_drawer_doctor_probe.py'
-      - 'tests/runtime/NativeDrawerDoctorProbe.java'
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -27,12 +21,8 @@ jobs:
       CORE_HEAD: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
       CORE_MERGE: f4898309dc09da438c4d385c77259a923257399e
       CORE_TREE: 32b9983a52a368b39d3d99dad5022376bef78d9c
-      NETWORKS_HEAD: 8c4a3cc277c82d690c30cdfd38be24b86a0e54ed
       CORE_ARTIFACT: '16705881395'
-      NETWORKS_ARTIFACT: '16815403150'
       CORE_ARCHIVE_SHA256: 4f3a54186f21b4bf56517cabc3407f285900926668f937b467657a2687101427
-      NETWORKS_ARCHIVE_SHA256: 9a7f878d05b1aae605323a1c5bd867afa2b1f29ccfff4d1911d94eb28265dae3
-      NETWORKS_JAR_SHA256: 9a7f878d05b1aae605323a1c5bd867afa2b1f29ccfff4d1911d94eb28265dae3
       PAPER_SHA256: 2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364
     steps:
       - uses: actions/checkout@v6
@@ -49,37 +39,30 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .ci/doctor-pair
-          # No production source may differ from the validated Networks artifact.
-          git diff --exit-code "$NETWORKS_HEAD" HEAD -- src build.gradle.kts settings.gradle.kts gradle gradle.properties
+          # The same workflow builds and uploads the candidate before this job.
+          echo "NETWORKS_HEAD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           gh api repos/wickidcow/Slimefun-Legacy/git/commits/"$CORE_HEAD" > .ci/doctor-pair/core-head.json
           gh api repos/wickidcow/Slimefun-Legacy/git/commits/"$CORE_MERGE" > .ci/doctor-pair/core-merge.json
           jq -e --arg tree "$CORE_TREE" '.tree.sha == $tree' .ci/doctor-pair/core-head.json
           jq -e --arg tree "$CORE_TREE" --arg head "$CORE_HEAD" \
             '.tree.sha == $tree and any(.parents[]; .sha == $head)' .ci/doctor-pair/core-merge.json
           gh api repos/wickidcow/Slimefun-Legacy/actions/runs/49184497182 > .ci/doctor-pair/core-run.json
-          gh api repos/wickidcow/SF_NetworksExp/actions/runs/49405682182 > .ci/doctor-pair/networks-run.json
           jq -e --arg sha "$CORE_HEAD" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' .ci/doctor-pair/core-run.json
-          jq -e --arg sha "$NETWORKS_HEAD" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' .ci/doctor-pair/networks-run.json
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/"$CORE_ARTIFACT" > .ci/doctor-pair/core-artifact.json
-          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/"$NETWORKS_ARTIFACT" > .ci/doctor-pair/networks-artifact.json
           jq -e --arg sha "$CORE_HEAD" --arg digest "sha256:$CORE_ARCHIVE_SHA256" \
             '.workflow_run.id == 49184497182 and .workflow_run.head_sha == $sha and .digest == $digest and .expired == false and .name == "resource-pack-doctor-core"' .ci/doctor-pair/core-artifact.json
-          jq -e --arg sha "$NETWORKS_HEAD" --arg digest "sha256:$NETWORKS_ARCHIVE_SHA256" \
-            '.workflow_run.id == 49405682182 and .workflow_run.head_sha == $sha and .digest == $digest and .expired == false and .name == "SF_Networks1.0.71.jar"' .ci/doctor-pair/networks-artifact.json
       - name: Retrieve the exact previously tested binary artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/"$CORE_ARTIFACT"/zip > .ci/doctor-pair/core.zip
-          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/"$NETWORKS_ARTIFACT"/zip > .ci/doctor-pair/networks.zip
           printf '%s  %s\n' "$CORE_ARCHIVE_SHA256" .ci/doctor-pair/core.zip | sha256sum --check
-          printf '%s  %s\n' "$NETWORKS_ARCHIVE_SHA256" .ci/doctor-pair/networks.zip | sha256sum --check
           python3 - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
           root = Path(".ci/doctor-pair")
-          for key, name in (("core", "Slimefun-Legacy-doctor.jar"), ("networks", "SF_Networks1.0.71.jar")):
+          for key, name in (("core", "Slimefun-Legacy-doctor.jar"),):
               with ZipFile(root / (key + ".zip")) as archive:
                   # A raw JAR artifact and a single-file Actions wrapper both have
                   # a ZIP envelope. Never extract uncontrolled paths.
@@ -92,7 +75,11 @@ jobs:
                       data = archive.read(members[0])
                   (root / name).write_bytes(data)
           PY
-          printf '%s  %s\n' "$NETWORKS_JAR_SHA256" .ci/doctor-pair/SF_Networks1.0.71.jar | sha256sum --check
+      - name: Retrieve the canonical Networks JAR from this same workflow run
+        uses: actions/download-artifact@v8
+        with:
+          name: SF_Networks1.0.71.jar
+          path: .ci/doctor-pair
       - name: Run actual confirmed Doctor migration and ordinary restart
         run: |
           set -euo pipefail
@@ -102,6 +89,7 @@ jobs:
             -o .ci/doctor-pair/paper.jar
           printf '%s  %s\n' "$PAPER_SHA256" .ci/doctor-pair/paper.jar | sha256sum --check
           core_hash="$(sha256sum .ci/doctor-pair/Slimefun-Legacy-doctor.jar | cut -d ' ' -f 1)"
+          NETWORKS_JAR_SHA256="$(sha256sum .ci/doctor-pair/SF_Networks1.0.71.jar | cut -d ' ' -f 1)"
           python3 scripts/native_drawer_doctor_probe.py \
             --core .ci/doctor-pair/Slimefun-Legacy-doctor.jar \
             --networks .ci/doctor-pair/SF_Networks1.0.71.jar \

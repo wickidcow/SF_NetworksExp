@@ -173,6 +173,8 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             // sterile item definitions and retains its exclusive SQLite lease.
             // An operator can request this mode for the *next restart* to run
             // an initial /sf doctor rp sync/refresh without ordinary gameplay.
+            startupStage = "preparing known Networks drawer item serialization";
+            DataSource.prepareTemplateCodec();
             startupStage = "inspecting core Networks drawer maintenance checkpoint";
             drawerMaintenance = DrawerMaintenanceCoordinator.enterIfNeeded(
                 this, generation, getConfig().getBoolean("database.doctor-maintenance-only", false),

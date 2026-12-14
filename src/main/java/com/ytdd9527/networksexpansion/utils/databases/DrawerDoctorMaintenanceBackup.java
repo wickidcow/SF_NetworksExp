@@ -39,7 +39,7 @@ final class DrawerDoctorMaintenanceBackup {
         for (String name : List.of(dbName, dbName + "-wal", dbName + "-shm", dbName + "-journal",
                 DrawerRecoveryJournal.FILE_NAME, DrawerRecoveryJournal.FILE_NAME + ".tmp",
                 DrawerTemplateJournal.FILE_NAME, DrawerTemplateJournal.FILE_NAME + ".tmp",
-                texture, texture + ".tmp")) {
+                texture, texture + ".tmp", DrawerMaintenanceCompletionFence.FILE_NAME)) {
             Path source = directory.resolve(name);
             requireOwner(owned);
             if (!source.equals(database) && Files.notExists(source, LinkOption.NOFOLLOW_LINKS)) {

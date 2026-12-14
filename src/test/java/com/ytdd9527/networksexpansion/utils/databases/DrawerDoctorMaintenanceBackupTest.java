@@ -18,6 +18,8 @@ class DrawerDoctorMaintenanceBackupTest {
         Path db = Files.write(directory.toRealPath().resolve("CargoStorageUnits.db"), new byte[] {1, 2, 3});
         Path receipt = db.resolveSibling(DrawerTextureStartupGuard.FILE_NAME + ".tmp");
         Files.writeString(receipt, "pending before-images");
+        Path completion = db.resolveSibling(DrawerMaintenanceCompletionFence.FILE_NAME);
+        Files.writeString(completion, "a".repeat(64));
         try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
             Path first = DrawerDoctorMaintenanceBackup.create(db, lease, () -> true);
             Path second = DrawerDoctorMaintenanceBackup.create(db, lease, () -> true);
@@ -25,6 +27,7 @@ class DrawerDoctorMaintenanceBackupTest {
             for (Path backup : java.util.List.of(first, second)) {
                 assertArrayEquals(Files.readAllBytes(db), Files.readAllBytes(backup.resolve(db.getFileName())));
                 assertEquals("pending before-images", Files.readString(backup.resolve(receipt.getFileName())));
+                assertEquals("a".repeat(64), Files.readString(backup.resolve(completion.getFileName())));
                 assertFalse(Files.isSameFile(db, backup.resolve(db.getFileName())));
                 assertTrue(Files.isRegularFile(backup.resolve("verified-before-images")));
             }

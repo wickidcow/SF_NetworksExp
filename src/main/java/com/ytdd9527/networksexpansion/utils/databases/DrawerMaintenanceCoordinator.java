@@ -57,12 +57,14 @@ public final class DrawerMaintenanceCoordinator {
                 || owner != Networks.getInstance()) {
             throw new IllegalStateException("Networks maintenance startup requires its primary-thread owner");
         }
+        final boolean completionPending =
+            DrawerMaintenanceCompletionFence.isPending(owner.getDataFolder().toPath());
         final DrawerTextureCoreBridge bridge;
         final DrawerTextureStartupObservation.Status status;
         try {
             var candidate = DrawerTextureCoreBridge.discover(owner);
             if (candidate.isEmpty()) {
-                if (requested) {
+                if (requested || completionPending) {
                     throw new IllegalStateException("Core lacks the typed Networks Doctor maintenance API");
                 }
                 return null; // Older core retains the existing ordinary startup.
@@ -72,7 +74,7 @@ public final class DrawerMaintenanceCoordinator {
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("Networks core maintenance API is incompatible", failure);
         }
-        if (!shouldEnterMaintenance(requested, status)) return null;
+        if (!shouldEnterMaintenance(requested || completionPending, status)) return null;
         if (!bridge.supportsRetirementAcknowledgement()) {
             throw new IllegalStateException("Core lacks the Networks drawer retirement acknowledgement contract");
         }
@@ -118,6 +120,10 @@ public final class DrawerMaintenanceCoordinator {
             }
             owner.getLogger().warning("Networks sterile Doctor definitions registered: " + count
                     + "; private database lease retained and gameplay disabled.");
+            if (completionPending) {
+                owner.getLogger().warning("Networks has an unresolved completion receipt. Resume the ORIGINAL "
+                    + "Doctor checkpoint; do not confirm a different pass or delete the receipt.");
+            }
             return coordinator;
         } catch (IOException | RuntimeException | LinkageError failure) {
             if (held != null) {
@@ -191,6 +197,10 @@ public final class DrawerMaintenanceCoordinator {
             java.util.function.BooleanSupplier current = () -> generation.isMaintenanceCurrent()
                     && !currentWorker.isInterrupted() && grant.authorized()
                     && lease.owns(database.getParent()) && binding.isCurrent();
+            // The addon must retain its own startup blocker even if the core
+            // retires its marker before the final independent ledger readback.
+            var completionFence = DrawerMaintenanceCompletionFence.arm(database, lease,
+                grant.authorization(), current);
             // Back up before the first recovery connection or transaction, even
             // when ordinary startup backups are disabled. Do not prune old receipts.
             Path backup = DrawerDoctorMaintenanceBackup.create(database, lease, current);
@@ -217,6 +227,9 @@ public final class DrawerMaintenanceCoordinator {
                     lease, database, grant,
                     callback -> Bukkit.getScheduler().runTask(owner, callback),
                     generation::isMaintenanceCurrent);
+            // execute returns only after independent retired-ledger verification.
+            completionFence.retire(() -> generation.isMaintenanceCurrent()
+                && !currentWorker.isInterrupted() && grant.isRetirementAcknowledged());
             owner.getLogger().warning("Networks private drawer numeric Doctor verified " + reviewed
                     + " template(s). Gameplay remains OFF until a full stopped-server restart.");
         } catch (Exception | LinkageError failure) {

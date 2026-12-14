@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE_HEAD = "3cb1302d8965ab8142cd633b852faf8c93bfdbee"
 # PR checkout used this merge commit; its tree is exactly CORE_HEAD.
 CORE_BUILT_COMMIT = "f4898309dc09da438c4d385c77259a923257399e"
-NETWORKS_HEAD = "8c4a3cc277c82d690c30cdfd38be24b86a0e54ed"
+# The calling same-run job records the exact rebuilt Networks source and JAR hash.
 PAPER_SHA256 = "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364"
 MAP_SHA256 = "b7f8a5c3fc7ff2d1f377c84c4d7792301fbc0dde313dc28da0a93abcdf01972c"
 OWNER = "00000000-0000-0000-0000-000000000084"
@@ -120,8 +120,9 @@ def boot(root: Path, java: Path, stage: str) -> int:
                     child.kill()
                     child.wait(timeout=20)
     output = log_path.read_text(encoding="utf-8", errors="replace")
-    require(child.returncode == 0 and proof.is_file() and proof.read_text().strip() == f"PASS {stage}",
-            f"Native {stage} did not complete cleanly: {log_path}")
+    if child.returncode != 0 or not proof.is_file() or proof.read_text().strip() != f"PASS {stage}":
+        print("\n".join(output.splitlines()[-120:]), flush=True)
+        raise RuntimeError(f"Native {stage} did not complete cleanly: {log_path}")
     require(output.count(f"NATIVE_DRAWER_DOCTOR_PASS {stage}") == 1
             and "NATIVE_DRAWER_DOCTOR_FAIL" not in output, f"Native {stage} oracle differs")
     require(not re.search(r"\bERROR\b|SQLITE_CONSTRAINT|unclean database shutdown|Accessing poi chunk off-main",
@@ -142,7 +143,7 @@ def main() -> None:
     parser.add_argument("--networks-sha256", required=True)
     args = parser.parse_args()
     require(args.core_head == CORE_HEAD, "Not the exact v84 integration source")
-    require(args.networks_head == NETWORKS_HEAD, "Not the exact successful Networks candidate")
+    require(re.fullmatch(r"[0-9a-f]{40}", args.networks_head) is not None, "Exact Networks source missing")
     for path, digest in ((args.core, args.core_sha256), (args.networks, args.networks_sha256),
                          (args.server, PAPER_SHA256)):
         require(path.is_file() and zipfile.is_zipfile(path) and sha(path) == digest, f"Input SHA mismatch: {path}")
@@ -183,6 +184,8 @@ def main() -> None:
     (plugins / "bStats/config.yml").write_text("enabled: false\n")
     shutil.copyfile(args.core, plugins / "Slimefun.jar")
     shutil.copyfile(args.networks, plugins / "Networks.jar")
+    shutil.copyfile(ROOT / "tests/runtime/fixtures/v84-drawer-legacy-alias.properties",
+                    plugins / "native-drawer-doctor-legacy-alias.properties")
     with zipfile.ZipFile(plugins / "NativeDrawerDoctorProbe.jar", "w") as jar:
         for compiled in sorted(classes.rglob("*.class")):
             jar.write(compiled, compiled.relative_to(classes))
@@ -217,6 +220,7 @@ def main() -> None:
     require_repair(before, after, ids["wire"])
     (root / "repaired-ledger.json").write_text(json.dumps(after, indent=2))
     require(not (db.parent / RECEIPT).exists() and not (db.parent / (RECEIPT + ".tmp")).exists()
+            and not (db.parent / "CargoStorageUnits.doctor-completion.pending").exists()
             and not (plugins / "Slimefun/networks-drawers.pending").exists(), "Pending migration receipt survived")
     archives = list(db.parent.glob(RECEIPT + ".archive-*"))
     require(len(archives) == 1 and archives[0].name.endswith(sha(archives[0])),

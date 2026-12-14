@@ -43,6 +43,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private boolean seeded;
     private boolean started;
     private boolean requested;
+    private boolean legacyCodecChecked;
     private String phase;
     private final java.util.concurrent.atomic.AtomicInteger ownerVerified = new java.util.concurrent.atomic.AtomicInteger();
     private java.util.logging.Handler ownerProof;
@@ -89,6 +90,10 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
                     require(Bukkit.isPrimaryThread() && Bukkit.getOnlinePlayers().isEmpty(),
                         "Fixture requires a player-free owning thread");
                     if (!Slimefun.getRegistryRuntimeService().getSnapshot().isInitialRegistrationFinalized()) return;
+                    if (!legacyCodecChecked) {
+                        verifyHistoricalCodec();
+                        legacyCodecChecked = true;
+                    }
                     boolean done = switch (phase) {
                         case "seed" -> seed();
                         case "repair" -> repair();
@@ -132,6 +137,9 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             model.setFloats(List.of(0F, 19F));
             meta.setCustomModelDataComponent(model);
             require(old.setItemMeta(meta), "Could not make historical numeric fixture");
+            require(DataSource.getItemStack(DataSource.getBase64String(old)).getItemMeta()
+                    .getCustomModelDataComponent().getFloats().equals(List.of(0F, 19F)),
+                "Historical model already normalized before database seed");
             ItemStack canonical = registered(STEEL, STEEL_MODEL);
             ItemStack vanilla = new ItemStack(Material.DIAMOND);
             var owner = Bukkit.getOfflinePlayer(OWNER);
@@ -185,7 +193,11 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         var status = doctor.statusLines();
         Files.write(file("doctor-status.txt"), status);
         if (status.stream().noneMatch(line -> line.contains("Networks owner reported verified drawer maintenance."))) {
-            // No false success if command was rejected or the pass deferred.
+            if (status.stream().anyMatch(line -> line.contains("Last pass")
+                    && (line.contains("failures") || line.contains("Incomplete") || line.contains("Interrupted")))
+                    || status.stream().anyMatch(line -> line.contains("Networks drawers unverified"))) {
+                throw new AssertionError("Doctor explicitly refused the native migration: " + status);
+            }
             return false;
         }
         require(status.stream().anyMatch(line -> line.contains("Last pass") && line.contains("Complete")),
@@ -244,6 +256,21 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         return true;
     }
 
+    private void verifyHistoricalCodec() throws Exception {
+        Properties saved = new Properties();
+        try (var in = Files.newInputStream(file("legacy-alias.properties"))) { saved.load(in); }
+        ItemStack wire = DataSource.getItemStack(saved.getProperty("wire"));
+        ItemStack steel = DataSource.getItemStack(saved.getProperty("steel"));
+        require(Slimefun.getItemDataService().getItemData(wire).orElse("").equals(WIRE)
+                && wire.getItemMeta().getCustomModelDataComponent().getFloats().equals(List.of(WIRE_MODEL, 19F)),
+            "Exact earlier wire alias did not recover its stored metadata");
+        require(Slimefun.getItemDataService().getItemData(steel).orElse("").equals(STEEL)
+                && steel.getItemMeta().getCustomModelDataComponent().getFloats().equals(List.of(STEEL_MODEL)),
+            "Exact earlier steel alias did not recover its stored metadata");
+        require(Arrays.equals(wire.serializeAsBytes(), DataSource.getItemStack(DataSource.getBase64String(wire)).serializeAsBytes()),
+            "Legacy alias roundtrip changed native wire bytes");
+    }
+
     @Override public void onDisable() {
         if (ownerProof != null && Networks.getInstance() != null) {
             Networks.getInstance().getLogger().removeHandler(ownerProof);
@@ -255,7 +282,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private static ItemStack registered(String id, float expected) {
         var definition = SlimefunItem.getById(id);
         require(definition != null, "Missing registered item " + id);
-        ItemStack item = new ItemStack(definition.getItem());
+        ItemStack item = ItemStack.deserializeBytes(definition.getItem().serializeAsBytes());
         item.setAmount(1);
         require(!item.getItemMeta().getCustomModelDataComponent().getFloats().isEmpty()
                 && item.getItemMeta().getCustomModelDataComponent().getFloats().getFirst() == expected,
