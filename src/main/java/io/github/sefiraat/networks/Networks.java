@@ -10,6 +10,7 @@ import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.core.services.LocalizationService;
 import com.ytdd9527.networksexpansion.setup.SetupUtil;
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerDoctorLifecycle;
 import com.ytdd9527.networksexpansion.utils.databases.DrawerDoctorStartupPreflight;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import com.ytdd9527.networksexpansion.utils.databases.QueryQueue;
@@ -76,6 +77,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     private long slimefunTickCount;
     private boolean startupComplete;
     private String startupStage = "not started";
+    private final DrawerDoctorLifecycle drawerDoctorLifecycle = new DrawerDoctorLifecycle();
 
     public static ConfigManager getConfigManager() {
         return Networks.getInstance().configManager;
@@ -104,6 +106,10 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     public static long getSlimefunTickCount() {
         return getInstance().slimefunTickCount;
+    }
+
+    public DrawerDoctorLifecycle getDrawerDoctorLifecycle() {
+        return drawerDoctorLifecycle;
     }
 
     @Override
@@ -149,6 +155,8 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 // This gate cannot grant write authority or stand in for a paired owner.
                 startupStage = "checking Slimefun Doctor drawer recovery checkpoint";
                 DrawerDoctorStartupPreflight.requireNoPendingCheckpoint(this);
+                drawerDoctorLifecycle.checkpointClear();
+                drawerDoctorLifecycle.beginDatabaseStartup();
 
                 startupStage = "starting the ordered drawer database worker";
                 getLogger().info(getLocalizationService().getString("messages.startup.creating-query-queue"));
@@ -201,6 +209,11 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 Keybinds.fetchScripts();
             }
 
+            if (configManager.isNetworksExpansionEnabled()) {
+                // All ordered amount receipts must be settled and registration must have completed.
+                // The latch is an admission fence, never a Doctor write grant.
+                drawerDoctorLifecycle.admitGameplay();
+            }
             startupComplete = true;
             startupStage = "complete";
             getLogger().info(getLocalizationService().getString("messages.startup.enabled-successfully"));
@@ -213,6 +226,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onDisable() {
+        drawerDoctorLifecycle.revoke();
         LegacyDoctorBridge.unregister(this);
         NetworkObject.stopSharedTicker();
 
@@ -312,6 +326,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     }
 
     private void failStartup(@NotNull Throwable throwable) {
+        drawerDoctorLifecycle.revoke();
         getLogger().log(
             Level.SEVERE,
             "Networks failed during " + startupStage + ". The plugin is disabling and will preserve existing world/data formats.",

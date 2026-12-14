@@ -38,3 +38,19 @@ against already-open live SQL.
 Do not delete or rewrite pending Doctor checkpoint files. Never run a
 numeric Doctor confirm/resume on production while it reports an unavailable
 drawer owner.
+
+## Connection-boundary lifecycle fence (development only)
+
+The test branch also holds a single-use `DrawerDoctorLifecycle` in the Networks
+plugin instance. The exact three-state checkpoint preflight must succeed before
+it can enter `DATABASE_STARTING`; `DataSource.connect()` checks that state
+**before** any data-directory, lease, backup or JDBC work. A successful
+recovery/startup may then enter `GAMEPLAY_ADMITTED`. Disable/startup failure
+permanently revokes the instance. The state machine rejects double startup,
+stale admission and treating a live database as unopened maintenance.
+
+This is **not** registration of `registerNetworksDrawerMaintenance` and does
+not cure the visible v84 Doctor warning. The future exclusive database owner
+must still implement a real pre-hydration or fully quiesced handoff, live
+callback, journal/retirement reconciliation, and exact stock preservation.
+Do not use it as authority for an in-world numeric repair or release v1.0.71.

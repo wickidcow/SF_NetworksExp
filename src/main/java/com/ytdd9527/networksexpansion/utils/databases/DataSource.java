@@ -481,6 +481,9 @@ public final class DataSource implements AutoCloseable {
     }
 
     private void connect() throws SQLException, ClassNotFoundException {
+        // Second boundary after the Doctor preflight: no file, backup, lease or JDBC open
+        // may occur on a stale/duplicate plugin startup or after a revoked owner.
+        Networks.getInstance().getDrawerDoctorLifecycle().requireDatabaseStarting();
         File dataFolder = Networks.getInstance().getDataFolder();
         if (!dataFolder.exists() && !dataFolder.mkdirs()) {
             throw new IllegalStateException(
