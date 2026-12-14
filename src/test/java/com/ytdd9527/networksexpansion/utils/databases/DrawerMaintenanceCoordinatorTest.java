@@ -144,7 +144,18 @@ class DrawerMaintenanceCoordinatorTest {
         int jdbc = worker.indexOf("Class.forName(");
         int recovery = worker.indexOf("DrawerMaintenanceRecovery.reconcileActive(");
         int backup = worker.indexOf("DrawerDoctorMaintenanceBackup.create(");
-        assertTrue(check >= 0 && durable > check && backup > durable && jdbc > backup && recovery > jdbc);
+        int arm = worker.indexOf("DrawerMaintenanceCompletionFence.arm(");
+        int migrate = worker.indexOf("DrawerTextureMaintenanceRun.execute(");
+        int retire = worker.indexOf("completionFence.retire(");
+        assertTrue(check >= 0 && durable > check && arm > durable && backup > arm
+            && jdbc > backup && recovery > jdbc && migrate > recovery && retire > migrate);
+        assertTrue(startup.contains("requested || completionPending"));
+        String dataSource = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DataSource.java");
+        String connect = section(dataSource, "private void connect(", "private void verifyIntegrity()");
+        int ordinaryFence = connect.indexOf("DrawerMaintenanceCompletionFence.requireClear(dataPath)");
+        assertTrue(ordinaryFence > connect.indexOf("DrawerDatabaseLease.acquire(dataPath)")
+            && ordinaryFence < connect.indexOf("startupObservation.verify()")
+            && ordinaryFence < connect.indexOf("DriverManager.getConnection("));
         assertTrue(worker.contains("?mode=rw"), "Never create an empty replacement drawer database");
     }
 

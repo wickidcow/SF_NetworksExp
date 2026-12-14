@@ -561,6 +561,7 @@ public final class DataSource implements AutoCloseable {
             throw new SQLException("Could not acquire exclusive Networks drawer database ownership", exception);
         }
         // Refuse before backup, schema changes, journal replay or cache publication.
+        DrawerMaintenanceCompletionFence.requireClear(dataPath);
         DrawerTextureStartupGuard.requireClear(dataPath);
         startupObservation.verify();
         databaseFile = dataPath.resolve("CargoStorageUnits.db");
