@@ -259,6 +259,9 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private void verifyHistoricalCodec() throws Exception {
         Properties saved = new Properties();
         try (var in = Files.newInputStream(file("legacy-alias.properties"))) { saved.load(in); }
+        var mapped = org.bukkit.configuration.serialization.ConfigurationSerialization.getClassByAlias(
+            "io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack");
+        require(mapped == ItemStack.class, "Historical alias must resolve to Bukkit ItemStack, found " + mapped);
         ItemStack wire = DataSource.getItemStack(saved.getProperty("wire"));
         ItemStack steel = DataSource.getItemStack(saved.getProperty("steel"));
         require(Slimefun.getItemDataService().getItemData(wire).orElse("").equals(WIRE)
@@ -269,6 +272,20 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             "Exact earlier steel alias did not recover its stored metadata");
         require(Arrays.equals(wire.serializeAsBytes(), DataSource.getItemStack(DataSource.getBase64String(wire)).serializeAsBytes()),
             "Legacy alias roundtrip changed native wire bytes");
+        // Exercise the production subclass codec independently of the native
+        // seed's detached ItemStack. A legacy numeric value must survive both
+        // the subclass's serialization and its unsafe clone normalization.
+        var original = new io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack(WIRE, wire);
+        var meta = original.getItemMeta();
+        var model = meta.getCustomModelDataComponent();
+        model.setFloats(List.of(0F, 19F));
+        meta.setCustomModelDataComponent(model);
+        require(original.setItemMeta(meta), "Subclass fixture model setup failed");
+        var detached = DataSource.getItemStack(DataSource.getBase64String(original));
+        require(!(detached instanceof io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack)
+                && Arrays.equals(original.serializeAsBytes(), detached.serializeAsBytes())
+                && detached.getItemMeta().getCustomModelDataComponent().getFloats().equals(List.of(0F, 19F)),
+            "Subclass serializer did not preserve the actual historical bytes");
     }
 
     @Override public void onDisable() {

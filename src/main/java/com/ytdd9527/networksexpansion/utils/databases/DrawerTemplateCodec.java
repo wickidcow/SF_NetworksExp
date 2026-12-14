@@ -21,14 +21,21 @@ final class DrawerTemplateCodec {
      * mapping and never construct a Slimefun template from persisted metadata.
      */
     static void registerLegacyAlias() {
+        // Resolve the known subclass before inspecting the registry: plugin
+        // class loading may itself register a ConfigurationSerializable class.
+        Class<?> legacy = SlimefunItemStack.class;
         var existing = ConfigurationSerialization.getClassByAlias(LEGACY_ALIAS);
-        if (existing == null) {
-            ConfigurationSerialization.registerClass(ItemStack.class, LEGACY_ALIAS);
-        } else if (existing != ItemStack.class && existing != SlimefunItemStack.class) {
+        if (existing != null && existing != ItemStack.class && existing != legacy) {
             throw new IllegalStateException("Conflicting known Networks drawer item serialization alias");
         }
-        var current = ConfigurationSerialization.getClassByAlias(LEGACY_ALIAS);
-        if (current != ItemStack.class && current != SlimefunItemStack.class) {
+        // Bukkit uses getDeclaredMethod("deserialize", Map.class), not an
+        // inherited static method. The exact historical subclass mapping is
+        // therefore NOT a usable mapping even when the alias already exists.
+        // Its saved map is the normal Bukkit ItemStack representation.
+        if (existing != ItemStack.class) {
+            ConfigurationSerialization.registerClass(ItemStack.class, LEGACY_ALIAS);
+        }
+        if (ConfigurationSerialization.getClassByAlias(LEGACY_ALIAS) != ItemStack.class) {
             throw new IllegalStateException("Known Networks drawer item serialization alias unavailable");
         }
     }
