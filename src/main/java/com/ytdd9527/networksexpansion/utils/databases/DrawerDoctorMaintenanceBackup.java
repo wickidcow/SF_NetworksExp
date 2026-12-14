@@ -31,9 +31,10 @@ final class DrawerDoctorMaintenanceBackup {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !root.equals(root.toRealPath())) {
             throw new IOException("Unsafe Networks Doctor backup directory");
         }
-        DrawerTextureReceiptFiles.forceDirectory(directory);
-        Path target = Files.createTempDirectory(root, "pass-");
-        Map<Path, BasicFileAttributes> originals = new LinkedHashMap<>();
+        boolean windows = DrawerDatabasePath.windows();
+        if (!windows) DrawerTextureReceiptFiles.forceDirectory(directory);
+        Path target = Files.createTempDirectory(root, windows ? ".staging-" : "pass-");
+        Map<Path, Original> originals = new LinkedHashMap<>();
         String dbName = database.getFileName().toString();
         String texture = DrawerTextureStartupGuard.FILE_NAME;
         for (String name : List.of(dbName, dbName + "-wal", dbName + "-shm", dbName + "-journal",
@@ -65,8 +66,10 @@ final class DrawerDoctorMaintenanceBackup {
                 requireUnchanged(entry.getKey(), entry.getValue(), target.resolve(entry.getKey().getFileName()));
             }
         }
-        DrawerTextureReceiptFiles.forceDirectory(target);
-        DrawerTextureReceiptFiles.forceDirectory(root);
+        if (!windows) {
+            DrawerTextureReceiptFiles.forceDirectory(target);
+            DrawerTextureReceiptFiles.forceDirectory(root);
+        }
         requireOwner(owned);
         // A partial directory is never represented as a verified backup. No
         // existing backup or original receipt is deleted, even on failure.
@@ -74,20 +77,43 @@ final class DrawerDoctorMaintenanceBackup {
                 StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
             marker.force(true);
         }
-        DrawerTextureReceiptFiles.forceDirectory(target);
+        if (windows) {
+            // Publish the entire verified set together. Never switch a failed
+            // file-receipt operation over to this Windows-only path.
+            requireOwner(owned);
+            Path published = root.resolve("pass-" + java.util.UUID.randomUUID());
+            DrawerWindowsFile.publishBackup(target, published);
+            target = published;
+            for (var entry : originals.entrySet()) {
+                requireOwner(owned);
+                Path copy = target.resolve(entry.getKey().getFileName());
+                if (entry.getValue() != null) {
+                    requireUnchanged(entry.getKey(), entry.getValue(), copy);
+                } else if (!Files.notExists(entry.getKey(), LinkOption.NOFOLLOW_LINKS)
+                        || !Files.notExists(copy, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("Unexpected Networks Doctor backup evidence");
+                }
+            }
+            if (ordinary(target.resolve(COMPLETE)).size() != 0) throw new IOException("Invalid backup marker");
+        } else {
+            DrawerTextureReceiptFiles.forceDirectory(target);
+        }
         requireOwner(owned);
         return target;
     }
 
-    private static BasicFileAttributes ordinary(Path source) throws IOException {
+    private record Original(Object fileKey, long size, java.nio.file.attribute.FileTime lastModifiedTime) { }
+
+    private static Original ordinary(Path source) throws IOException {
         var attrs = Files.readAttributes(source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attrs.isRegularFile() || attrs.fileKey() == null) {
+        Object key = DrawerDatabasePath.windows() ? DrawerWindowsFile.identity(source) : attrs.fileKey();
+        if (!attrs.isRegularFile() || key == null) {
             throw new IOException("Drawer backup source has no ordinary file identity: " + source.getFileName());
         }
-        return attrs;
+        return new Original(key, attrs.size(), attrs.lastModifiedTime());
     }
 
-    private static void requireUnchanged(Path source, BasicFileAttributes before, Path copy) throws IOException {
+    private static void requireUnchanged(Path source, Original before, Path copy) throws IOException {
         var copied = ordinary(copy);
         if (before.fileKey().equals(copied.fileKey()) || before.size() != copied.size()
                 || Files.mismatch(source, copy) != -1L) {

@@ -235,11 +235,151 @@ class DrawerSqlReceiptStoreTest {
         assertEquals("2147483673", query(db, "SELECT sum(CAST(Amount AS INTEGER)) FROM ItemStored"));
     }
 
+    private void ordinary(Path db, DrawerDatabaseLease lease) throws SQLException {
+        try (var c = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            DrawerSqlMaintenance.requireStartupClear(c, db, lease);
+            assertTrue(c.getAutoCommit());
+            try (var sql = c.createStatement(); var r = sql.executeQuery("PRAGMA query_only")) {
+                assertTrue(r.next());
+                assertEquals(0, r.getInt(1));
+            }
+        }
+    }
+
+    @Test void startupRefusesUnfinishedPartialMisnamedOrCorruptArchivesBeforeHydration() throws Exception {
+        Path db = seed();
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            ordinary(db, lease);
+            update(db, "CREATE TABLE networksdoctorbatch(Interrupted INTEGER)");
+            assertThrows(SQLException.class, () -> ordinary(db, lease));
+            update(db, "DROP TABLE networksdoctorbatch");
+            update(db, DrawerSqlReceiptStore.PASS_DDL);
+            assertThrows(SQLException.class, () -> ordinary(db, lease));
+            update(db, DrawerSqlReceiptStore.BATCH_DDL);
+            var pass = start(db);
+            assertThrows(SQLException.class, () -> ordinary(db, lease));
+            var second = append(db, pass.finalLedger(), FIRST);
+            assertThrows(SQLException.class, () -> ordinary(db, lease));
+            try (var c = transaction(db)) {
+                DrawerSqlReceiptStore.markOwnerVerified(c, db, amounts(db), templates(db),
+                    AUTH, second.finalLedger(), () -> true);
+                c.commit();
+            }
+            ordinary(db, lease);
+            update(db, "UPDATE ItemStored SET Amount='17' WHERE ContainerID='2' AND ItemID='10'");
+            ordinary(db, lease);
+            update(db, "UPDATE NetworksDoctorBatch SET Payload=X'00'");
+            assertThrows(SQLException.class, () -> ordinary(db, lease));
+            assertThrows(SQLException.class, () -> DrawerSqlMaintenance.open(
+                () -> DriverManager.getConnection("jdbc:sqlite:" + db), db, FOREIGN, () -> lease.owns(db.getParent())));
+            assertEquals("1", query(db, "SELECT count(*) FROM NetworksDoctorPass"));
+            assertEquals("17", query(db, "SELECT Amount FROM ItemStored WHERE ContainerID='2' AND ItemID='10'"));
+        }
+    }
+
+    @Test void copiedEmptyPassCannotResumeUnderSameGrantOnReplacementDatabase() throws Exception {
+        Path db = seed();
+        start(db);
+        checkpoint(db);
+        Path original = Files.move(db, db.resolveSibling("original.db"));
+        Files.copy(original, db);
+        assertThrows(SQLException.class, () -> start(db));
+        assertThrows(SQLException.class, () -> verify(db));
+        assertEquals("0", query(db, "SELECT ReceiptCount FROM NetworksDoctorPass"));
+    }
+
+    private DrawerTextureCandidateReview.Reviewed proof(DrawerTextureReviewSnapshot snapshot,
+            List<DrawerTextureRowUpdate.Change> changes, int unresolved) {
+        // The native Paper probe exercises real primary-thread classification.
+        // Isolate the worker here while preserving the actual JDBC snapshot and lease.
+        var reviewed = org.mockito.Mockito.mock(DrawerTextureCandidateReview.Reviewed.class);
+        var coverage = new DrawerTextureBatchSelection.Coverage(snapshot.templates().size(), changes.size(),
+            unresolved, 0, snapshot.templates().size() - changes.size() - unresolved, 0, 0, 0, 0);
+        org.mockito.Mockito.when(reviewed.snapshot()).thenReturn(snapshot);
+        org.mockito.Mockito.when(reviewed.coverage()).thenReturn(coverage);
+        org.mockito.Mockito.when(reviewed.changes()).thenReturn(changes);
+        return reviewed;
+    }
+
+    @Test void startupWorkerResumesExactOwnerProofWithoutRepeatingChangesOrWritingAfterCompletion() throws Exception {
+        Path db = seed();
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            var retired = new java.util.concurrent.atomic.AtomicBoolean();
+            java.util.function.BooleanSupplier grantSupplier = () -> !retired.get();
+            java.util.function.BooleanSupplier owned = () -> lease.owns(db.getParent());
+            java.util.function.BooleanSupplier current = () -> owned.getAsBoolean() && grantSupplier.getAsBoolean();
+            DrawerTextureTransaction.ConnectionFactory factory = () -> {
+                assertFalse(retired.get(), "Opened SQLite after core completion");
+                return DriverManager.getConnection("jdbc:sqlite:" + db.toUri().toASCIIString() + "?mode=rw");
+            };
+            var run = DrawerSqlMaintenance.open(factory, db, AUTH, current);
+            var before = DrawerTextureReviewSnapshot.captureSqlPass(factory, lease, grantSupplier, owned, db, run.pass());
+            assertThrows(SQLException.class, () -> run.commit(proof(before, List.of(FIRST), 1)));
+            run.commit(proof(before, List.of(FIRST), 0));
+            assertThrows(SQLException.class, () -> run.commit(proof(before, List.of(FIRST), 0)));
+            var resumed = DrawerSqlMaintenance.open(factory, db, AUTH, current);
+            assertEquals(run.pass(), resumed.pass());
+            var finalSnapshot = DrawerTextureReviewSnapshot.captureSqlPass(factory, lease, grantSupplier, owned,
+                db, resumed.pass());
+            var grant = org.mockito.Mockito.mock(DrawerTextureCoreBridge.Grant.class);
+            org.mockito.Mockito.when(grant.supplier()).thenReturn(grantSupplier);
+            org.mockito.Mockito.when(grant.authorization()).thenReturn(AUTH);
+            org.mockito.Mockito.when(grant.authorized()).thenAnswer(call -> !retired.get());
+            org.mockito.Mockito.when(grant.isRetirementAcknowledged()).thenAnswer(call -> retired.get());
+            org.mockito.Mockito.when(grant.complete()).thenReturn(false);
+            assertThrows(SQLException.class, () -> resumed.finish(proof(finalSnapshot, List.of(), 1), owned, grant));
+            assertFalse(verify(db).ownerVerified());
+            // Simulate interruption after durable owner verification, with core still pending.
+            assertThrows(IOException.class, () -> resumed.finish(proof(finalSnapshot, List.of(), 0), owned, grant));
+            var committed = verify(db);
+            assertTrue(committed.ownerVerified());
+            assertEquals(1, committed.receiptCount());
+            org.mockito.Mockito.when(grant.complete()).thenAnswer(call -> retired.compareAndSet(false, true));
+            try (var observer = factory.open(); var sql = observer.createStatement()) {
+                int version;
+                try (var row = sql.executeQuery("PRAGMA data_version")) {
+                    assertTrue(row.next());
+                    version = row.getInt(1);
+                }
+                var verified = DrawerSqlMaintenance.open(factory, db, AUTH, current);
+                var snapshot = DrawerTextureReviewSnapshot.captureSqlPass(factory, lease, grantSupplier, owned,
+                    db, verified.pass());
+                assertThrows(SQLException.class, () -> verified.commit(proof(snapshot, List.of(SECOND), 0)));
+                verified.finish(proof(snapshot, List.of(), 0), owned, grant);
+                assertTrue(retired.get());
+                try (var row = sql.executeQuery("PRAGMA data_version")) {
+                    assertTrue(row.next());
+                    assertEquals(version, row.getInt(1), "Already verified resume wrote to the ledger");
+                }
+            }
+            ordinary(db, lease);
+            assertEquals(committed, verify(db));
+        }
+    }
+
+    @Test void reviewRefusesChangedStockOrFileFenceWithoutUpdatingEitherSide() throws Exception {
+        Path db = seed();
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            DrawerTextureTransaction.ConnectionFactory factory = () -> DriverManager.getConnection("jdbc:sqlite:" + db);
+            var run = DrawerSqlMaintenance.open(factory, db, AUTH, () -> lease.owns(db.getParent()));
+            var snapshot = DrawerTextureReviewSnapshot.captureSqlPass(factory, lease, () -> true, () -> true, db, run.pass());
+            var batch = proof(snapshot, List.of(FIRST), 0);
+            update(db, "UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+            assertThrows(SQLException.class, () -> run.commit(batch));
+            update(db, "UPDATE ItemStored SET Amount='19' WHERE ContainerID='2' AND ItemID='10'");
+            Files.writeString(db.resolveSibling(DrawerMaintenanceCompletionFence.FILE_NAME), AUTH);
+            assertThrows(SQLException.class, () -> run.commit(batch));
+            assertEquals(FIRST.before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+            assertEquals("0", query(db, "SELECT count(*) FROM NetworksDoctorBatch"));
+        }
+    }
+
     private void runCrash(Path db, String ledger, boolean commit) throws Exception {
         // Use the actual test JVM's resolved driver and classes rather than the Gradle worker bootstrap classpath.
         var paths = new java.util.LinkedHashSet<String>();
         for (Class<?> type : List.of(DrawerSqlReceiptCrashProbe.class, DrawerSqlReceiptStore.class,
-                Class.forName("org.sqlite.JDBC"), Class.forName("org.slf4j.LoggerFactory"))) {
+                Class.forName("org.sqlite.JDBC"), Class.forName("org.slf4j.LoggerFactory"),
+                com.sun.jna.Native.class)) {
             paths.add(Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
         }
         String javaExecutable = Path.of(System.getProperty("java.home"), "bin",

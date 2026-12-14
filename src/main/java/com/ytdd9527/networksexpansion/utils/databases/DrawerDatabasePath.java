@@ -21,6 +21,10 @@ final class DrawerDatabasePath {
         this.fileKey = fileKey;
     }
 
+    static boolean windows() {
+        return java.io.File.separatorChar == '\\';
+    }
+
     static void requireStartup(Path database) throws IOException {
         inspect(database, false);
     }
@@ -55,18 +59,19 @@ final class DrawerDatabasePath {
         }
         boolean missing = Files.notExists(database, LinkOption.NOFOLLOW_LINKS);
         if (required && missing) throw new IOException("Missing drawer database");
-        Object key = missing ? null : ordinaryFileKey(database);
+        Object key = missing ? null : ordinaryFileKey(database, required);
         for (String suffix : SIDECARS) {
             Path sidecar = database.resolveSibling(NAME + suffix);
             if (!Files.notExists(sidecar, LinkOption.NOFOLLOW_LINKS)) {
                 if (missing) throw new IOException("Orphan drawer database sidecar: " + suffix);
-                ordinaryFileKey(sidecar);
+                ordinaryFileKey(sidecar, required);
             }
         }
         return key;
     }
 
-    private static Object ordinaryFileKey(Path file) throws IOException {
+    private static Object ordinaryFileKey(Path file, boolean requireIdentity) throws IOException {
+        if (requireIdentity && windows()) return DrawerWindowsFile.identity(file);
         // SQLite identifies WAL/SHM/journal files by path, not main-file inode.
         // Two hard-linked main names can use independent WALs even with distinct
         // valid directory leases. Reject aliases before SQLite is opened.

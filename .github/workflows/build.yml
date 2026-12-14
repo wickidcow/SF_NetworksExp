@@ -543,7 +543,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
           cache: gradle
       - uses: actions/download-artifact@v8
         with:
@@ -558,7 +558,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $core = (Resolve-Path '.ci/release-core/Slimefun-Legacy-Core.jar').Path
           $jeg = (Resolve-Path '.ci/jeg/SF_JustEnoughGuide2.1.67.jar').Path
-          .\gradlew.bat test --no-daemon "-PslimefunCoreJar=$core" "-PjegJar=$jeg" "-PstrictDeprecation=true" --tests '*DrawerSqlReceiptStoreTest' --tests '*DrawerSqlFinalizationGateTest'
+          .\gradlew.bat test --no-daemon "-PslimefunCoreJar=$core" "-PjegJar=$jeg" "-PstrictDeprecation=true" --tests '*DrawerSql*Test'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         if: always()

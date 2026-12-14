@@ -28,7 +28,7 @@ final class DrawerTextureMaintenanceRun {
      */
     static int execute(DrawerTextureTransaction.ConnectionFactory factory, DrawerDatabaseLease lease,
             Path database, DrawerTextureCoreBridge.Grant grant, Consumer<Runnable> schedule,
-            BooleanSupplier lifecycleCurrent) throws Exception {
+            BooleanSupplier lifecycleCurrent, boolean sqlReceipts) throws Exception {
         Objects.requireNonNull(grant);
         try {
             if (Bukkit.isPrimaryThread()) throw new IllegalStateException("Drawer maintenance requires a worker");
@@ -48,14 +48,20 @@ final class DrawerTextureMaintenanceRun {
                 lifecycleCurrent.getAsBoolean() && !worker.isInterrupted();
             BooleanSupplier startupOwned = () -> generationOwned.getAsBoolean()
                 && lease.owns(db.getParent()) && binding.isCurrent();
-            return DrawerTexturePassDriver.run(new DrawerTexturePassDriver.Work<DrawerTextureCandidateReview.Reviewed>() {
+            BooleanSupplier current = () -> startupOwned.getAsBoolean() && grant.authorized();
+            var sql = sqlReceipts ? DrawerSqlMaintenance.open(factory, db, grant.authorization(), current) : null;
+            int resumed = sql == null ? 0 : sql.pass().changes().size();
+            return resumed + DrawerTexturePassDriver.run(new DrawerTexturePassDriver.Work<DrawerTextureCandidateReview.Reviewed>() {
                 private final List<DrawerTextureRowUpdate.Change> committed = new ArrayList<>();
                 private String baseline;
 
                 @Override
                 public DrawerTexturePassDriver.Batch<DrawerTextureCandidateReview.Reviewed> review() throws Exception {
-                    var snapshot = DrawerTextureReviewSnapshot.capturePass(factory, lease, grant.supplier(), generationOwned, db,
-                        grant.authorization(), baseline, committed);
+                    var snapshot = sql == null
+                        ? DrawerTextureReviewSnapshot.capturePass(factory, lease, grant.supplier(), generationOwned, db,
+                            grant.authorization(), baseline, committed)
+                        : DrawerTextureReviewSnapshot.captureSqlPass(factory, lease, grant.supplier(), generationOwned, db,
+                            sql.pass());
                     if (baseline == null) baseline = snapshot.fingerprint();
                     var preparation = primary(schedule, snapshot, () -> new DrawerTextureCandidateReview.Preparation(snapshot, grant));
                     DrawerTextureCandidateReview.Reviewed reviewed;
@@ -74,6 +80,10 @@ final class DrawerTextureMaintenanceRun {
                 @Override
                 public void commitAndArchive(DrawerTexturePassDriver.Batch<DrawerTextureCandidateReview.Reviewed> batch)
                     throws SQLException, IOException {
+                    if (sql != null) {
+                        sql.commit(batch.proof());
+                        return;
+                    }
                     DrawerTextureTransaction.migrateReviewed(factory, batch.proof());
                     DrawerTextureTransaction.archiveReviewed(factory, batch.proof());
                     committed.addAll(batch.proof().changes());
@@ -81,11 +91,15 @@ final class DrawerTextureMaintenanceRun {
 
                 @Override
                 public void complete(DrawerTexturePassDriver.Batch<DrawerTextureCandidateReview.Reviewed> empty)
-                    throws SQLException, IOException, InterruptedException {
+                    throws Exception {
                     var proof = empty.proof();
                     var snapshot = proof.snapshot();
                     if (!proof.changes().isEmpty() || !proof.coverage().fullySelected()) {
                         throw new SQLException("Drawer final verification is incomplete");
+                    }
+                    if (sql != null) {
+                        sql.finish(proof, startupOwned, grant);
+                        return;
                     }
                     DrawerTextureStartupGuard.requireClear(db.getParent());
                     try (var connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, snapshot::owned)) {
@@ -103,7 +117,7 @@ final class DrawerTextureMaintenanceRun {
                         System::nanoTime, () -> Thread.sleep(100), TimeUnit.SECONDS.toNanos(30));
                     verifyRetiredLedger(factory, db, startupOwned, snapshot.fingerprint());
                 }
-            }, () -> startupOwned.getAsBoolean() && grant.authorized());
+            }, current);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw failure;

@@ -439,7 +439,7 @@ final class DrawerTextureReceipt {
         if (raw == null || raw.length == 0 || raw.length > MAX_BYTES) {
             throw new IOException("Drawer texture receipt exceeds bound");
         }
-        String[] lines = new String(raw, StandardCharsets.UTF_8).split("\n", -1);
+        String[] lines = new String(raw, StandardCharsets.UTF_8).split("\n", MAX_ROWS + 8);
         boolean folded = FOLDED_HEADER.equals(lines[0]);
         if (lines.length < 8 || lines.length > MAX_ROWS + 7 || !(folded || HEADER.equals(lines[0]))
             || !lines[lines.length - 1].isEmpty() || !lines[4].matches("[0-9a-f]{64}")) {
@@ -449,7 +449,7 @@ final class DrawerTextureReceipt {
         List<DrawerTextureRowUpdate.Change> changes = new ArrayList<>();
         try {
             for (int i = 5; i < lines.length - 2; i++) {
-                String[] fields = lines[i].split("\t", -1);
+                String[] fields = lines[i].split("\t", 4);
                 if (fields.length != 3) throw new IOException("Invalid drawer texture receipt row");
                 changes.add(new DrawerTextureRowUpdate.Change(fields[0],
                     folded ? decoded(fields[1], MAX_ENCODED_FIELD) : fields[1], fields[2]));
@@ -464,8 +464,25 @@ final class DrawerTextureReceipt {
     }
 
     /** Require exact original main file even for an empty SQL-owned pass. */
-    static void requireSqlDatabase(Connection connection, Path database) throws IOException, SQLException {
-        databaseIdentity(connection, database);
+    static String requireSqlDatabase(Connection connection, Path database) throws IOException, SQLException {
+        return identityDigest(databaseIdentity(connection, database));
+    }
+
+    private static String identityDigest(DatabaseIdentity identity) {
+        MessageDigest hash = digest();
+        put(hash, identity.path());
+        put(hash, identity.fileKey());
+        return HexFormat.of().formatHex(hash.digest());
+    }
+
+    /** Check archived bytes against their original identity, independent of later gameplay. */
+    static SqlEvidence archivedEvidence(String identity, String authorization, byte[] bytes) throws IOException {
+        Receipt receipt = decode(bytes);
+        if (!receipt.authorization().equals(authorization)
+                || !identityDigest(receipt.database()).equals(identity)) {
+            throw new IOException("Archived SQL drawer receipt belongs to another database or grant");
+        }
+        return new SqlEvidence(receipt.snapshot(), receipt.changes());
     }
 
     /** Canonical v1/v2 SQL receipt bytes. No mutation or filesystem publication. */

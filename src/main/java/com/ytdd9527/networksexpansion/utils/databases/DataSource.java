@@ -578,7 +578,9 @@ public final class DataSource implements AutoCloseable {
         // Acquire the cooperative owner before backup, opening SQLite or inspecting
         // recovery receipts. Keep it through shutdown until JDBC closure is confirmed.
         try {
-            databaseLease = DrawerDatabaseLease.acquire(dataPath);
+            databaseLease = DrawerDatabasePath.windows() && DrawerWindowsFile.localNtfs(dataPath)
+                ? DrawerDatabaseLease.acquire(dataPath, DrawerWindowsFile::identity)
+                : DrawerDatabaseLease.acquire(dataPath);
         } catch (IOException exception) {
             throw new SQLException("Could not acquire exclusive Networks drawer database ownership", exception);
         }
@@ -622,6 +624,7 @@ public final class DataSource implements AutoCloseable {
 
         Class.forName("org.sqlite.JDBC");
         connection = DriverManager.getConnection("jdbc:sqlite:" + databaseFile);
+        DrawerSqlMaintenance.requireStartupClear(connection, databaseFile, databaseLease);
         try (Statement statement = connection.createStatement()) {
             statement.execute("PRAGMA foreign_keys = ON;");
             statement.execute("PRAGMA busy_timeout = 10000;");

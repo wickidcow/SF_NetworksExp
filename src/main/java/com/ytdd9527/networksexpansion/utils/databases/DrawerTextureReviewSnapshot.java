@@ -21,13 +21,15 @@ final class DrawerTextureReviewSnapshot {
     // matchesGrant compares the original callback's exact identity.
     private final BooleanSupplier lifecycleCurrent;
     private final String authorization;
+    private final DrawerSqlReceiptStore.Pass sqlPass;
     private final String fingerprint;
     private final Map<Integer, String> templates;
     private final long templateBytes;
 
     private DrawerTextureReviewSnapshot(Path database, DrawerDatabasePath binding, DrawerDatabaseLease lease,
             BooleanSupplier grant, BooleanSupplier lifecycleCurrent, String authorization,
-            String fingerprint, Map<Integer, String> templates) {
+            String fingerprint, Map<Integer, String> templates, DrawerSqlReceiptStore.Pass sqlPass) {
+        this.sqlPass = sqlPass;
         this.database = database;
         this.binding = binding;
         this.lease = lease;
@@ -45,7 +47,7 @@ final class DrawerTextureReviewSnapshot {
         throws SQLException, IOException {
         // Legacy one-off detached diagnosis has no maintenance startup generation.
         // Only capturePass is used for authorized maintenance writes.
-        return capture(factory, lease, grant, () -> true, database, authorization, false, null, List.of());
+        return capture(factory, lease, grant, () -> true, database, authorization, false, null, List.of(), null);
     }
 
     /** Every new batch must preserve the original whole ledger, normalizing only previously committed templates. */
@@ -54,13 +56,21 @@ final class DrawerTextureReviewSnapshot {
             Path database, String authorization, String baseline, List<DrawerTextureRowUpdate.Change> completed)
         throws SQLException, IOException {
         return capture(factory, lease, grant, lifecycleCurrent, database, authorization,
-            true, baseline, List.copyOf(completed));
+            true, baseline, List.copyOf(completed), null);
+    }
+
+    static DrawerTextureReviewSnapshot captureSqlPass(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, BooleanSupplier grant, BooleanSupplier lifecycleCurrent,
+            Path db, DrawerSqlReceiptStore.Pass expected) throws SQLException, IOException {
+        return capture(factory, lease, grant, lifecycleCurrent, db, expected.authorization(), true,
+            expected.baseline(), expected.changes(), expected);
     }
 
     private static DrawerTextureReviewSnapshot capture(DrawerTextureTransaction.ConnectionFactory factory,
             DrawerDatabaseLease lease, BooleanSupplier grant, BooleanSupplier lifecycleCurrent,
             Path database, String authorization, boolean pass, String baseline,
-            List<DrawerTextureRowUpdate.Change> completed) throws SQLException, IOException {
+            List<DrawerTextureRowUpdate.Change> completed, DrawerSqlReceiptStore.Pass sqlPass)
+            throws SQLException, IOException {
         Objects.requireNonNull(lease);
         Objects.requireNonNull(grant);
         Objects.requireNonNull(lifecycleCurrent);
@@ -77,15 +87,24 @@ final class DrawerTextureReviewSnapshot {
             && lease.owns(db.getParent()) && binding.isCurrent() && lifecycleCurrent.getAsBoolean();
         if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
         try (var connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
-            connection.setAutoCommit(false);
+            if (sqlPass == null) connection.setAutoCommit(false);
+            else DrawerSqlMaintenance.beginRead(connection);
             try {
                 if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
                 if (pass) DrawerTextureStartupGuard.requireClear(db.getParent());
-                admit(connection, db);
-                if (pass && baseline != null && !baseline.equals(DrawerTextureReceipt.snapshot(connection, completed))) {
-                    throw new SQLException("Drawer ledger changed between committed batches");
+                String fingerprint;
+                if (sqlPass == null) {
+                    admit(connection, db);
+                    if (pass && baseline != null && !baseline.equals(DrawerTextureReceipt.snapshot(connection, completed))) {
+                        throw new SQLException("Drawer ledger changed between committed batches");
+                    }
+                    fingerprint = DrawerTextureReceipt.snapshot(connection, List.of());
+                } else {
+                    var actual = DrawerSqlReceiptStore.verify(connection, db, DrawerRecoveryJournal.pathFor(db.getParent()),
+                        DrawerTemplateJournal.pathFor(db.getParent()), authorization, owned);
+                    if (!sqlPass.equals(actual)) throw new SQLException("SQL drawer pass changed before review");
+                    fingerprint = actual.finalLedger();
                 }
-                String fingerprint = DrawerTextureReceipt.snapshot(connection, List.of());
                 Map<Integer, String> templates = new LinkedHashMap<>();
                 try (var sql = connection.createStatement(); var rows = sql.executeQuery(
                     "SELECT ItemID, Item FROM main.ItemStack ORDER BY ItemID COLLATE BINARY")) {
@@ -109,8 +128,8 @@ final class DrawerTextureReviewSnapshot {
                 if (!owned.getAsBoolean()) throw new SQLException("Drawer review ownership or authorization lost");
                 connection.rollback();
                 return new DrawerTextureReviewSnapshot(
-                    db, binding, lease, grant, lifecycleCurrent, authorization, fingerprint, templates);
-            } catch (SQLException | RuntimeException | Error failure) {
+                    db, binding, lease, grant, lifecycleCurrent, authorization, fingerprint, templates, sqlPass);
+            } catch (SQLException | IOException | RuntimeException | Error failure) {
                 try {
                     connection.rollback();
                 } catch (SQLException | RuntimeException | Error rollback) {
@@ -130,6 +149,7 @@ final class DrawerTextureReviewSnapshot {
     long templateBytes() { return templateBytes; }
     Path database() { return database; }
     String fingerprint() { return fingerprint; }
+    DrawerSqlReceiptStore.Pass sqlPass() { return sqlPass; }
     String authorization() { return authorization; }
     boolean authorized() { return lifecycleCurrent.getAsBoolean() && grant.getAsBoolean(); }
     boolean matchesGrant(DrawerTextureCoreBridge.Grant actual) {
@@ -144,7 +164,13 @@ final class DrawerTextureReviewSnapshot {
     /** Recheck every owner, counter, stock row and unrelated template inside the write transaction. */
     void requireCurrent(Connection connection) throws SQLException {
         if (connection.getAutoCommit() || !owned()) throw new SQLException("Drawer review no longer owns the database");
-        admit(connection, database);
+        if (sqlPass == null) admit(connection, database);
+        else {
+            DrawerMaintenanceCompletionFence.requireClear(database.getParent());
+            DrawerTextureStartupGuard.requireClear(database.getParent());
+            DrawerTextureAdmission.requireSupported(connection, DrawerRecoveryJournal.pathFor(database.getParent()),
+                DrawerTemplateJournal.pathFor(database.getParent()), true);
+        }
         if (!fingerprint.equals(DrawerTextureReceipt.snapshot(connection, List.of())) || !owned()) {
             throw new SQLException("Drawer database changed after detached semantic review");
         }

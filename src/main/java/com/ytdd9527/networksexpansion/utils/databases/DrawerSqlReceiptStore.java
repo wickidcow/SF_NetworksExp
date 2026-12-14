@@ -17,13 +17,13 @@ import java.util.function.BooleanSupplier;
  * SQLite-owned receipt primitive. Exact before/after receipt and template CAS
  * share one transaction in the existing main database. Rollback restores both;
  * commit retains both. Caller owns the exclusive lease, live grant, checked
- * transaction and primary-thread semantic proof. Not an activated backend.
+ * transaction and primary-thread semantic proof.
  */
 final class DrawerSqlReceiptStore {
     static final String PASS_TABLE = "NetworksDoctorPass";
     static final String BATCH_TABLE = "NetworksDoctorBatch";
     static final String PASS_DDL = "CREATE TABLE NetworksDoctorPass ("
-        + "Authorization TEXT PRIMARY KEY NOT NULL,Baseline TEXT NOT NULL,FinalLedger TEXT NOT NULL,"
+        + "Authorization TEXT PRIMARY KEY NOT NULL,DatabaseIdentity TEXT NOT NULL,Baseline TEXT NOT NULL,FinalLedger TEXT NOT NULL,"
         + "State INTEGER NOT NULL CHECK(State IN (0,1)),"
         + "ReceiptCount INTEGER NOT NULL CHECK(ReceiptCount BETWEEN 0 AND 1024)) WITHOUT ROWID";
     static final String BATCH_DDL = "CREATE TABLE NetworksDoctorBatch ("
@@ -50,10 +50,11 @@ final class DrawerSqlReceiptStore {
         requireDigest(authorization);
         requireOwner(c, owned);
         DrawerTextureStartupGuard.requireClear(db.getParent());
-        DrawerTextureReceipt.requireSqlDatabase(c, db);
+        String identity = DrawerTextureReceipt.requireSqlDatabase(c, db);
         initialize(c);
         admit(c, db, amounts, templates, owned);
         requireOtherPassAbsent(c, authorization);
+        requireArchived(c);
         var existing = load(c, db, authorization, owned);
         if (existing != null) return existing;
         try (var sql = c.createStatement();
@@ -64,11 +65,12 @@ final class DrawerSqlReceiptStore {
         }
         String fingerprint = DrawerTextureReceipt.snapshot(c, List.of());
         try (var sql = c.prepareStatement(
-                "INSERT INTO main.NetworksDoctorPass (Authorization,Baseline,FinalLedger,State,ReceiptCount)"
-                + " VALUES (?,?,?,0,0)")) {
+                "INSERT INTO main.NetworksDoctorPass (Authorization,DatabaseIdentity,Baseline,FinalLedger,State,ReceiptCount)"
+                + " VALUES (?,?,?,?,0,0)")) {
             sql.setString(1, authorization);
-            sql.setString(2, fingerprint);
+            sql.setString(2, identity);
             sql.setString(3, fingerprint);
+            sql.setString(4, fingerprint);
             requireOne(sql.executeUpdate(), "Could not create original drawer SQL pass");
         }
         requireOwner(c, owned);
@@ -104,6 +106,7 @@ final class DrawerSqlReceiptStore {
         try {
             requireOwner(c, owned);
             DrawerTextureRowUpdate.applyInTransaction(c, approved, true);
+            DrawerTextureAdmission.requireTemplateBudget(c, 0);
             requireOwner(c, owned);
             var next = new ArrayList<>(pass.changes());
             next.addAll(approved);
@@ -131,6 +134,7 @@ final class DrawerSqlReceiptStore {
                 requireOne(sql.executeUpdate(), "Drawer SQL pass changed before publication");
             }
             requireOwner(c, owned);
+            admit(c, db, amounts, templates, owned);
             var verified = requirePass(c, db, authorization, owned);
             if (verified.ownerVerified() || !verified.finalLedger().equals(after)
                     || !verified.changes().equals(next) || verified.receiptCount() != pass.receiptCount() + 1) {
@@ -186,7 +190,29 @@ final class DrawerSqlReceiptStore {
         return requirePass(c, db, authorization, owned);
     }
 
-    /** Future startup check, not a permit to open normal gameplay on its own. */
+    /** Classify a restart before permitting another write, including an empty pass. */
+    static Pass existing(Connection c, Path db, String authorization, BooleanSupplier owned)
+            throws SQLException, IOException {
+        requireDigest(authorization);
+        requireOwner(c, owned);
+        DrawerTextureReceipt.requireSqlDatabase(c, db);
+        DrawerTextureStartupGuard.requireClear(db.getParent());
+        if (!hasReceiptObjects(c)) return null;
+        admit(c, db, DrawerRecoveryJournal.pathFor(db.getParent()),
+            DrawerTemplateJournal.pathFor(db.getParent()), owned);
+        requireOtherPassAbsent(c, authorization);
+        return load(c, db, authorization, owned);
+    }
+
+    static boolean hasReceiptObjects(Connection c) throws SQLException {
+        try (var sql = c.createStatement(); var rows = sql.executeQuery(
+                "SELECT 1 FROM main.sqlite_master WHERE name COLLATE NOCASE IN "
+                + "('NetworksDoctorPass','NetworksDoctorBatch') LIMIT 1")) {
+            return rows.next();
+        }
+    }
+
+    /** No historic ledger comparison here. A verified archive may predate legitimate play. */
     static void requireClear(Connection c) throws SQLException {
         DrawerTextureSchemaGuard.requireSupported(c, true);
         requireBudget(c, 0, null);
@@ -194,6 +220,48 @@ final class DrawerSqlReceiptStore {
         try (var sql = c.createStatement();
              var result = sql.executeQuery("SELECT 1 FROM main.NetworksDoctorPass WHERE State<>1 LIMIT 1")) {
             if (result.next()) throw new SQLException("Unverified drawer SQL pass; ordinary startup refused");
+        }
+        requireArchived(c);
+    }
+
+    /** Caller has already checked schema, archive bounds, header types and ordinal coverage. */
+    static void requireArchived(Connection c) throws SQLException {
+        try (var sql = c.createStatement(); var rows = sql.executeQuery(
+                "SELECT p.Authorization,p.DatabaseIdentity,p.Baseline,p.FinalLedger,p.ReceiptCount,"
+                + "b.Ordinal,b.BeforeLedger,b.AfterLedger,b.Digest,b.Payload FROM main.NetworksDoctorPass p "
+                + "LEFT JOIN main.NetworksDoctorBatch b ON p.Authorization=b.Authorization "
+                + "WHERE p.State=1 ORDER BY p.Authorization,b.Ordinal")) {
+            String previous = null;
+            var ids = new HashSet<String>();
+            while (rows.next()) {
+                int count = rows.getInt(5);
+                int ordinal = rows.getInt(6);
+                if (ordinal == 0) {
+                    previous = rows.getString(3);
+                    ids.clear();
+                }
+                if (count > 0) {
+                    byte[] bytes = rows.getBytes(10);
+                    if (!digest(bytes).equals(rows.getString(9)) || !rows.getString(7).equals(previous)) {
+                        throw new SQLException("Archived drawer SQL sequence or checksum differs");
+                    }
+                    try {
+                        var evidence = DrawerTextureReceipt.archivedEvidence(rows.getString(2), rows.getString(1), bytes);
+                        if (!evidence.beforeLedger().equals(previous)) throw new SQLException("Wrong archived ledger");
+                        for (var change : evidence.changes()) {
+                            if (!ids.add(change.id()) || ids.size() > DrawerTextureAdmission.MAX_TEMPLATES) {
+                                throw new SQLException("Invalid archived drawer SQL item sequence");
+                            }
+                        }
+                    } catch (IOException invalid) {
+                        throw new SQLException("Unreadable archived drawer SQL proof", invalid);
+                    }
+                    previous = rows.getString(8);
+                }
+                if (ordinal + 1 >= count && !rows.getString(4).equals(previous)) {
+                    throw new SQLException("Archived drawer SQL final ledger differs");
+                }
+            }
         }
     }
 
@@ -221,6 +289,7 @@ final class DrawerSqlReceiptStore {
             BooleanSupplier owned) throws SQLException, IOException {
         requireOwner(c, owned);
         DrawerTextureReceipt.requireSqlDatabase(c, db);
+        DrawerMaintenanceCompletionFence.requireClear(db.getParent());
         DrawerTextureStartupGuard.requireClear(db.getParent());
         DrawerTextureAdmission.requireSupported(c, amounts, templates, true);
         requireBudget(c, 0, null);
@@ -229,7 +298,14 @@ final class DrawerSqlReceiptStore {
     }
 
     private static void requireConsistentHeaders(Connection c) throws SQLException {
-        // Historic verified archives must not constrain unrelated future gameplay stock.
+        // Bound blobs and text before any JDBC string conversion, including malformed NULs.
+        try (var sql = c.createStatement(); var rows = sql.executeQuery(
+                "SELECT 1 FROM main.NetworksDoctorPass WHERE typeof(DatabaseIdentity)<>'text'"
+                + " OR length(CAST(DatabaseIdentity AS BLOB))<>64 OR DatabaseIdentity GLOB '*[^0-9a-f]*'"
+                + " OR instr(DatabaseIdentity,char(0))>0 OR length(CAST(Authorization AS BLOB))<>64"
+                + " OR length(CAST(Baseline AS BLOB))<>64 OR length(CAST(FinalLedger AS BLOB))<>64 LIMIT 1")) {
+            if (rows.next()) throw new SQLException("Malformed SQL drawer pass identity");
+        }
         try (var sql = c.createStatement(); var rows = sql.executeQuery(
                 "SELECT Authorization,Baseline,FinalLedger,State,ReceiptCount,"
                 + "typeof(Authorization),typeof(Baseline),typeof(FinalLedger),typeof(State),typeof(ReceiptCount)"
@@ -237,8 +313,8 @@ final class DrawerSqlReceiptStore {
             int count = 0;
             while (rows.next()) {
                 if (++count > MAX_BATCHES || !isDigest(rows.getString(1)) || !isDigest(rows.getString(2))
-                        || !isDigest(rows.getString(3)) || rows.getInt(4) < 0 || rows.getInt(4) > 1
-                        || rows.getInt(5) < 0 || rows.getInt(5) > MAX_BATCHES
+                        || !isDigest(rows.getString(3)) || rows.getLong(4) < 0 || rows.getLong(4) > 1
+                        || rows.getLong(5) < 0 || rows.getLong(5) > MAX_BATCHES
                         || !"text".equals(rows.getString(6)) || !"text".equals(rows.getString(7))
                         || !"text".equals(rows.getString(8)) || !"integer".equals(rows.getString(9))
                         || !"integer".equals(rows.getString(10))) {
@@ -251,8 +327,9 @@ final class DrawerSqlReceiptStore {
                 + " ON p.Authorization=b.Authorization WHERE p.Authorization IS NULL"
                 + " OR typeof(b.Ordinal)<>'integer' OR b.Ordinal<0 OR b.Ordinal>=p.ReceiptCount"
                 + " OR typeof(b.Payload)<>'blob' OR typeof(b.Digest)<>'text'"
-                + " OR length(b.Digest)<>64 OR typeof(b.BeforeLedger)<>'text' OR length(b.BeforeLedger)<>64"
-                + " OR typeof(b.AfterLedger)<>'text' OR length(b.AfterLedger)<>64 LIMIT 1")) {
+                + " OR length(b.Payload)=0 OR length(CAST(b.Digest AS BLOB))<>64"
+                + " OR typeof(b.BeforeLedger)<>'text' OR length(CAST(b.BeforeLedger AS BLOB))<>64"
+                + " OR typeof(b.AfterLedger)<>'text' OR length(CAST(b.AfterLedger AS BLOB))<>64 LIMIT 1")) {
             if (rows.next()) throw new SQLException("Malformed or orphan SQL drawer receipt header");
         }
         try (var sql = c.createStatement(); var rows = sql.executeQuery(
@@ -287,11 +364,14 @@ final class DrawerSqlReceiptStore {
         String finalLedger;
         int state;
         int count;
-        try (var sql = c.prepareStatement("SELECT Baseline,FinalLedger,State,ReceiptCount "
+        try (var sql = c.prepareStatement("SELECT Baseline,FinalLedger,State,ReceiptCount,DatabaseIdentity "
                 + "FROM main.NetworksDoctorPass WHERE Authorization=?")) {
             sql.setString(1, authorization);
             try (var rows = sql.executeQuery()) {
                 if (!rows.next()) return null;
+                if (!DrawerTextureReceipt.requireSqlDatabase(c, db).equals(rows.getString(5))) {
+                    throw new SQLException("Original SQL drawer pass belongs to a different file");
+                }
                 baseline = rows.getString(1);
                 finalLedger = rows.getString(2);
                 state = rows.getInt(3);

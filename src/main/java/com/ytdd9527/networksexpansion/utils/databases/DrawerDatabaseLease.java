@@ -35,12 +35,20 @@ final class DrawerDatabaseLease implements AutoCloseable {
     private final Properties registry;
     private final FileChannel channel;
     private final FileLock lock;
+
+    @FunctionalInterface
+    interface FileIdentity {
+        Object read(Path file) throws IOException;
+    }
+
+    private final FileIdentity identity;
     private final Object lockFileKey;
     private boolean closed;
     private boolean ownershipLost;
 
     private DrawerDatabaseLease(Path directory, String property, String token,
-                                Properties registry, FileChannel channel, FileLock lock, Object lockFileKey) {
+                                Properties registry, FileChannel channel, FileLock lock, Object lockFileKey, FileIdentity identity) {
+        this.identity = identity;
         this.directory = directory;
         this.property = property;
         this.token = token;
@@ -51,6 +59,11 @@ final class DrawerDatabaseLease implements AutoCloseable {
     }
 
     static DrawerDatabaseLease acquire(Path dataDirectory) throws IOException {
+        return acquire(dataDirectory, DrawerDatabaseLease::ordinaryFileKey);
+    }
+
+    static DrawerDatabaseLease acquire(Path dataDirectory, FileIdentity identity) throws IOException {
+        Objects.requireNonNull(identity);
         // Resolve aliases before opening a second channel to the same lock file.
         // JVM-wide String markers also cover separate plugin classloaders. On some
         // systems closing another channel for the same file releases existing OS locks.
@@ -75,14 +88,14 @@ final class DrawerDatabaseLease implements AutoCloseable {
                     // A separate process may have created the permanent path.
                 }
             }
-            Object key = ordinaryFileKey(file);
+            Object key = identity.read(file);
             channel = FileChannel.open(file, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
             FileLock lock = channel.tryLock();
             if (lock == null) throw new IOException("Networks drawer database is owned by another process");
-            if (!Objects.equals(key, ordinaryFileKey(file))) {
+            if (!Objects.equals(key, identity.read(file))) {
                 throw new IOException("Drawer owner lock changed during open");
             }
-            DrawerDatabaseLease lease = new DrawerDatabaseLease(directory, property, token, registry, channel, lock, key);
+            DrawerDatabaseLease lease = new DrawerDatabaseLease(directory, property, token, registry, channel, lock, key, identity);
             synchronized (registry) {
                 ACTIVE.put(property, lease);
             }
@@ -113,7 +126,7 @@ final class DrawerDatabaseLease implements AutoCloseable {
         try {
             if (channel.isOpen() && lock.isValid() && System.getProperties() == registry
                 && token.equals(registry.getProperty(property))
-                && Objects.equals(lockFileKey, ordinaryFileKey(directory.resolve(FILE_NAME)))) return true;
+                && Objects.equals(lockFileKey, identity.read(directory.resolve(FILE_NAME)))) return true;
         } catch (IOException | RuntimeException failure) {
             // Missing, inaccessible or replaced lock path: fail closed below.
         }

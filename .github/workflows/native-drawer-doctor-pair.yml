@@ -15,7 +15,14 @@ concurrency:
 
 jobs:
   native-pair:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       CORE_HEAD: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
@@ -33,6 +40,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - name: Check source pins and previously successful runs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,7 +68,7 @@ jobs:
           set -euo pipefail
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/"$CORE_ARTIFACT"/zip > .ci/doctor-pair/core.zip
           printf '%s  %s\n' "$CORE_ARCHIVE_SHA256" .ci/doctor-pair/core.zip | sha256sum --check
-          python3 - <<'PY'
+          python - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
           root = Path(".ci/doctor-pair")
@@ -83,14 +93,14 @@ jobs:
       - name: Run actual confirmed Doctor migration and ordinary restart
         run: |
           set -euo pipefail
-          python3 -m py_compile scripts/native_drawer_doctor_probe.py
+          python -m py_compile scripts/native_drawer_doctor_probe.py
           curl --fail --location --silent --show-error --retry 2 --max-time 240 \
             "https://fill-data.papermc.io/v1/objects/$PAPER_SHA256/paper-26.3-273.jar" \
             -o .ci/doctor-pair/paper.jar
           printf '%s  %s\n' "$PAPER_SHA256" .ci/doctor-pair/paper.jar | sha256sum --check
           core_hash="$(sha256sum .ci/doctor-pair/Slimefun-Legacy-doctor.jar | cut -d ' ' -f 1)"
           NETWORKS_JAR_SHA256="$(sha256sum .ci/doctor-pair/SF_Networks1.0.71.jar | cut -d ' ' -f 1)"
-          python3 scripts/native_drawer_doctor_probe.py \
+          python scripts/native_drawer_doctor_probe.py \
             --core .ci/doctor-pair/Slimefun-Legacy-doctor.jar \
             --networks .ci/doctor-pair/SF_Networks1.0.71.jar \
             --server .ci/doctor-pair/paper.jar \
@@ -101,7 +111,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: native-v84-networks-drawer-doctor
+          name: native-v84-networks-drawer-doctor-${{ matrix.os }}
           path: |
             .ci/doctor-pair/*-run.json
             .ci/doctor-pair/*-artifact.json

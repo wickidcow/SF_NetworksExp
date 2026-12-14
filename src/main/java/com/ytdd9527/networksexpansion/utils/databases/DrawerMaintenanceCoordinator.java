@@ -95,14 +95,20 @@ public final class DrawerMaintenanceCoordinator {
             if (!Files.isRegularFile(database, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Networks historical private drawer DB is missing; maintenance refused");
             }
-            held = DrawerDatabaseLease.acquire(directory);
+            held = DrawerDatabasePath.windows()
+                ? DrawerDatabaseLease.acquire(directory, DrawerWindowsFile::identity)
+                : DrawerDatabaseLease.acquire(directory);
             DrawerDatabasePath binding = DrawerDatabasePath.capture(database);
             if (!held.owns(directory) || !binding.isCurrent()) {
                 throw new IOException("Networks private drawer DB ownership changed before maintenance registration");
             }
             // Refuse unsupported directory durability before registering an owner
             // that could cause core to persist a new pending checkpoint.
-            DrawerTextureReceiptFiles.forceDirectory(directory);
+            if (useSqlReceipts()) {
+                requireNoFileRecovery(directory);
+            } else {
+                DrawerTextureReceiptFiles.forceDirectory(directory);
+            }
             DataSource.prepareTemplateCodec();
             // Protection-only events must be installed before publishing any
             // sterile definition. They stay active until the plugin shuts down.
@@ -138,6 +144,19 @@ public final class DrawerMaintenanceCoordinator {
             throw new IllegalStateException(
                     "Networks maintenance-only admission refused; preserve private DB and Doctor checkpoint",
                     failure);
+        }
+    }
+
+    private static boolean useSqlReceipts() {
+        return DrawerDatabasePath.windows();
+    }
+
+    private static void requireNoFileRecovery(Path directory) throws IOException {
+        try {
+            DrawerMaintenanceCompletionFence.requireClear(directory);
+            DrawerTextureStartupGuard.requireClear(directory);
+        } catch (SQLException pending) {
+            throw new IOException("File recovery must finish with its original receipt backend", pending);
         }
     }
 
@@ -193,15 +212,17 @@ public final class DrawerMaintenanceCoordinator {
                     || !grant.authorized()) {
                 throw new IOException("Networks maintenance grant is no longer fresh");
             }
-            DrawerTextureReceiptFiles.forceDirectory(database.getParent());
+            boolean sqlReceipts = useSqlReceipts();
+            if (sqlReceipts) requireNoFileRecovery(database.getParent());
+            else DrawerTextureReceiptFiles.forceDirectory(database.getParent());
             Thread currentWorker = Thread.currentThread();
             java.util.function.BooleanSupplier current = () -> generation.isMaintenanceCurrent()
                     && !currentWorker.isInterrupted() && grant.authorized()
                     && lease.owns(database.getParent()) && binding.isCurrent();
-            // The addon must retain its own startup blocker even if the core
-            // retires its marker before the final independent ledger readback.
-            var completionFence = DrawerMaintenanceCompletionFence.arm(database, lease,
-                grant.authorization(), current);
+            // File mode needs a separate fence through post-retirement readback.
+            // SQL mode commits and verifies its owner state before core completion.
+            var completionFence = sqlReceipts ? null : DrawerMaintenanceCompletionFence.arm(
+                database, lease, grant.authorization(), current);
             // Back up before the first recovery connection or transaction, even
             // when ordinary startup backups are disabled. Do not prune old receipts.
             Path backup = DrawerDoctorMaintenanceBackup.create(database, lease, current);
@@ -217,7 +238,7 @@ public final class DrawerMaintenanceCoordinator {
                 // after grant retirement; never create a replacement database.
                 return DriverManager.getConnection("jdbc:sqlite:" + database.toUri().toASCIIString() + "?mode=rw");
             };
-            if (DrawerMaintenanceRecovery.reconcileActive(
+            if (!sqlReceipts && DrawerMaintenanceRecovery.reconcileActive(
                     factory, lease,
                     current, database, grant.authorization())) {
                 owner.getLogger().warning("Networks resumed an exact before/after drawer receipt "
@@ -227,10 +248,11 @@ public final class DrawerMaintenanceCoordinator {
                     factory,
                     lease, database, grant,
                     callback -> Bukkit.getScheduler().runTask(owner, callback),
-                    generation::isMaintenanceCurrent);
-            // execute returns only after independent retired-ledger verification.
-            completionFence.retire(() -> generation.isMaintenanceCurrent()
-                && !currentWorker.isInterrupted() && grant.isRetirementAcknowledged());
+                    generation::isMaintenanceCurrent, sqlReceipts);
+            if (completionFence != null) {
+                completionFence.retire(() -> generation.isMaintenanceCurrent()
+                    && !currentWorker.isInterrupted() && grant.isRetirementAcknowledged());
+            }
             owner.getLogger().warning("Networks private drawer numeric Doctor verified " + reviewed
                     + " template(s). Gameplay remains OFF until a full stopped-server restart.");
         } catch (Exception | LinkageError failure) {

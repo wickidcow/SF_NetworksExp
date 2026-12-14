@@ -6,7 +6,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
- * Ordered completion boundary for the proposed SQLite-owned drawer receipts.
+ * Ordered completion boundary for the SQLite-owned drawer receipts.
  *
  * <p>Core's existing grant.complete() ends SQL authority and permits the core
  * to remove its pending marker. Consequently every durable addon-owned
@@ -14,7 +14,7 @@ import java.util.function.LongSupplier;
  * that call. The final acknowledgement is observed, never persisted as a
  * substitute for SQLite evidence. This class supplies ordering only; a caller
  * must implement the exact same-grant receipt, lease, schema and ledger checks.
- * It does not activate the SQL receipt backend or alter the existing file path.
+ * The file-receipt path has a separate completion fence.
  */
 final class DrawerSqlFinalizationGate {
     private DrawerSqlFinalizationGate() { }

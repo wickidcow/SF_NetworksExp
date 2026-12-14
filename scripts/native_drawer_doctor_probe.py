@@ -8,6 +8,7 @@ same saved state. Never pass a production server directory.
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import closing
 import hashlib
 import json
@@ -17,8 +18,6 @@ import re
 import shutil
 import sqlite3
 import subprocess
-import sys
-import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +42,35 @@ def sha(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def ledger_digest(sql: sqlite3.Connection) -> str:
+    """Recompute the owner's typed SHA-256 from an independent stopped-server observation."""
+    digest = hashlib.sha256()
+
+    def put(value: str) -> None:
+        raw = value.encode("utf-8")
+        digest.update(len(raw).to_bytes(4, "big"))
+        digest.update(raw)
+
+    for table, columns in (
+        ("ItemStack", ()),
+        ("Container", ("ContainerID", "PlayerUUID", "SizeType", "IsPlaced", "LastLocation")),
+        ("ItemStored", ("ContainerID", "ItemID", "Amount")),
+        ("Environment", ("VarName", "VarValue")),
+    ):
+        put(table)
+        if table == "ItemStack":
+            fields = "ItemID,typeof(ItemID),hex(CAST(Item AS BLOB)),typeof(Item)"
+            order = "ItemID COLLATE BINARY"
+        else:
+            fields = order = ",".join(f"typeof({key}),hex(CAST({key} AS BLOB))" for key in columns)
+        for row in sql.execute(f"SELECT {fields} FROM {table} ORDER BY {order}"):
+            put("row")
+            for field in row:
+                put(field)
+        put("end")
+    return digest.hexdigest()
+
+
 def snapshot(db: Path) -> dict:
     require(db.is_file(), "Missing stopped drawer database")
     # A new observer reads the saved state after the server has stopped.
@@ -50,6 +78,7 @@ def snapshot(db: Path) -> dict:
         require(sql.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Drawer database integrity")
         require(not sql.execute("PRAGMA foreign_key_check").fetchall(), "Drawer foreign key violation")
         return {
+            "ledger_sha256": ledger_digest(sql),
             "containers": sql.execute("SELECT * FROM Container ORDER BY ContainerID").fetchall(),
             "stock": sql.execute("SELECT * FROM ItemStored ORDER BY ContainerID, ItemID").fetchall(),
             "environment": sql.execute("SELECT * FROM Environment ORDER BY VarName").fetchall(),
@@ -90,13 +119,74 @@ def require_repair(before: dict, after: dict, wire: str) -> None:
     require(changed == {wire}, "Doctor must change exactly the historical wire template")
 
 
+def require_archive(db: Path, before: dict, after: dict, wire: str, backend: str) -> str:
+    archives = list(db.parent.glob(RECEIPT + ".archive-*"))
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as sql:
+        if backend == "file":
+            require(not sql.execute("SELECT 1 FROM sqlite_master WHERE name IN "
+                                    "('NetworksDoctorPass','NetworksDoctorBatch')").fetchall(),
+                    "File receipt run created SQL receipt tables")
+            require(len(archives) == 1 and archives[0].name.endswith(sha(archives[0])),
+                    "Missing exact archived before-image receipt")
+            require(before["templates"][wire].encode() in archives[0].read_bytes(),
+                    "Archived receipt did not retain the old serialized template")
+            return sha(archives[0])
+        require(backend == "sqlite" and not archives, "Mixed or unknown receipt backend")
+        passes = sql.execute("SELECT Authorization, Baseline, FinalLedger, State, ReceiptCount, DatabaseIdentity "
+                             "FROM NetworksDoctorPass").fetchall()
+        batches = sql.execute("SELECT Authorization, Ordinal, BeforeLedger, AfterLedger, Digest, Payload "
+                              "FROM NetworksDoctorBatch").fetchall()
+    # Bind the only owner-verified pass to the exact core checkpoint and both observed ledgers.
+    journal_root = db.parent.parent / "Slimefun/backups/resource-pack-doctor"
+    journals = list(journal_root.glob("*/numeric-refresh.sha256"))
+    require(len(journals) == 1, "Expected one core numeric Doctor backup")
+    policy = journals[0].read_bytes().decode("ascii")
+    require(re.fullmatch("sync-v1:" + MAP_SHA256 + r":[0-9a-f]{64}:[0-9a-f]{64}", policy) is not None,
+            "Core sync checkpoint does not match the pinned map")
+    context = f"slimefun:networks:drawers:v1\n{journals[0].parent.name}\nsync\n{policy}"
+    grant = hashlib.sha256(context.encode()).hexdigest()
+    baseline, final = before["ledger_sha256"], after["ledger_sha256"]
+    require(len(passes) == 1 and passes[0][:5] == (grant, baseline, final, 1, 1),
+            "SQL owner verification or receipt count differs")
+    require(len(batches) == 1 and batches[0][:4] == (grant, 0, baseline, final),
+            "SQL archive does not cover the original and final ledgers")
+    digest, payload = batches[0][4:]
+    require(hashlib.sha256(payload).hexdigest() == digest, "SQL archive payload hash differs")
+    lines = payload.split(b"\n", 8)
+    require(len(lines) == 8 and lines[-1] == b"", "Expected one canonical SQL archive row")
+    path = Path(base64.b64decode(lines[1], validate=True).decode("utf-8"))
+    file_key = base64.b64decode(lines[2], validate=True)
+    require(path == db.resolve() and file_key and base64.b64encode(file_key) == lines[2],
+            "SQL archive database identity differs")
+    identity = hashlib.sha256()
+    for field in (str(path).encode(), file_key):
+        identity.update(len(field).to_bytes(4, "big"))
+        identity.update(field)
+    require(identity.hexdigest() == passes[0][5], "SQL pass identity differs from its archived database")
+    if os.name == "nt":
+        require(re.fullmatch(rb"ntfs:[a-f0-9]{8}:[a-f0-9]{16}", file_key) is not None,
+                "Missing native NTFS identity")
+        require(int(file_key.split(b":")[-1], 16) == db.stat().st_ino,
+                "Windows database file index changed")
+    old, new = before["templates"][wire].encode(), after["templates"][wire].encode()
+    folded = b"\n" in old
+    body = b"\n".join([
+        b"# Networks drawer numeric texture receipt v2" if folded else b"# Networks drawer numeric texture receipt v1",
+        base64.b64encode(str(path).encode()), lines[2], grant.encode(), baseline.encode(),
+        b"\t".join([wire.encode(), base64.b64encode(old) if folded else old, new]), b"",
+    ])
+    require(payload == body + hashlib.sha256(body).hexdigest().encode() + b"\n",
+            "SQL archive must retain the exact before and after template and canonical checksum")
+    return digest
+
+
 def maintenance_mode(config: Path, enabled: bool) -> None:
-    original = config.read_text()
+    original = config.read_text(encoding="utf-8")
     old, new = ("false", "true") if enabled else ("true", "false")
     updated, count = re.subn(r"(?m)^([ \t]+doctor-maintenance-only:[ \t]*)" + old + r"([ \t]*)$",
                             lambda match: match.group(1) + new + match.group(2), original)
     require(count == 1, "Missing or ambiguous saved Networks maintenance option")
-    config.write_text(updated)
+    config.write_text(updated, encoding="utf-8")
 
 
 def boot(root: Path, java: Path, stage: str) -> int:
@@ -155,8 +245,10 @@ def main() -> None:
                 and properties.get("git.build.version") == "4.1.84", "Embedded exact v84 source/version mismatch")
     root = args.work_dir.resolve()
     root.mkdir(parents=True, exist_ok=False)
-    java = args.java_home.resolve() / "bin/java"
-    javac = args.java_home.resolve() / "bin/javac"
+    windows = os.name == "nt"
+    backend = "sqlite" if windows else "file"
+    java = args.java_home.resolve() / "bin" / ("java.exe" if windows else "java")
+    javac = args.java_home.resolve() / "bin" / ("javac.exe" if windows else "javac")
     shutil.copyfile(args.server, root / "server.jar")
     with zipfile.ZipFile(args.server) as jar:
         expected, url, name = jar.read("META-INF/download-context").decode().strip().split("\t")
@@ -175,8 +267,11 @@ def main() -> None:
     require(bool(libraries), "Paper API libraries unavailable")
     classes = root / "probe-classes"
     classes.mkdir()
-    subprocess.run([str(javac), "--release", "25", "-cp",
-                    os.pathsep.join(map(str, [args.core.resolve(), args.networks.resolve(), *libraries])),
+    # The Paper classpath can exceed the Windows CreateProcess command length.
+    classpath = os.pathsep.join(p.as_posix() for p in [args.core.resolve(), args.networks.resolve(), *libraries])
+    argfile = root / "javac.args"
+    argfile.write_text(f'-cp "{classpath}"\n', encoding="utf-8")
+    subprocess.run([str(javac), "--release", "25", "-encoding", "UTF-8", "@" + str(argfile),
                     "-d", str(classes), str(ROOT / "tests/runtime/NativeDrawerDoctorProbe.java")],
                    timeout=180, check=True)
     plugins = root / "plugins"
@@ -200,7 +295,7 @@ def main() -> None:
         '{"block":"minecraft:stone","height":2},{"block":"minecraft:grass_block","height":1}],'
         '"biome":"minecraft:plains"}\nspawn-protection=0\npause-when-empty-seconds=-1\n')
     (root / "bukkit.yml").write_text("settings:\n  allow-end: false\n")
-    evidence = {"core_head": args.core_head, "core_built_commit": CORE_BUILT_COMMIT,
+    evidence = {"receipt_backend": backend, "core_head": args.core_head, "core_built_commit": CORE_BUILT_COMMIT,
                 "networks_head": args.networks_head, "mojang_sha256": expected,
                 "core_sha256": args.core_sha256, "networks_sha256": args.networks_sha256,
                 "server_sha256": PAPER_SHA256, "map_sha256": MAP_SHA256}
@@ -222,22 +317,20 @@ def main() -> None:
     require(not (db.parent / RECEIPT).exists() and not (db.parent / (RECEIPT + ".tmp")).exists()
             and not (db.parent / "CargoStorageUnits.doctor-completion.pending").exists()
             and not (plugins / "Slimefun/networks-drawers.pending").exists(), "Pending migration receipt survived")
-    archives = list(db.parent.glob(RECEIPT + ".archive-*"))
-    require(len(archives) == 1 and archives[0].name.endswith(sha(archives[0])),
-            "Missing exact archived before-image receipt")
-    require(before["templates"][ids["wire"]].encode() in archives[0].read_bytes(),
-            "Archived receipt did not retain the old serialized template")
+    archive_digest = require_archive(db, before, after, ids["wire"], backend)
     backups = list((db.parent / "doctor-drawer-backups").glob("*/verified-before-images"))
     require(len(backups) == 1 and snapshot(backups[0].parent / db.name) == before,
             "Independent pre-migration backup differs from stopped original")
-    (plugins / "native-drawer-doctor-wire-before.txt").write_text(before["templates"][ids["wire"]])
-    (plugins / "native-drawer-doctor-wire-after.txt").write_text(after["templates"][ids["wire"]])
+    (plugins / "native-drawer-doctor-wire-before.txt").write_bytes(before["templates"][ids["wire"]].encode())
+    (plugins / "native-drawer-doctor-wire-after.txt").write_bytes(after["templates"][ids["wire"]].encode())
     maintenance_mode(config, False)
     verify_pid = boot(root, java, "verify")
     require(len({seed_pid, repair_pid, verify_pid}) == 3, "Three separate server JVMs required")
     require(snapshot(db) == after, "Ordinary restart mutated the verified ledger")
+    require(require_archive(db, before, after, ids["wire"], backend) == archive_digest,
+            "Ordinary restart changed archived receipt evidence")
     evidence.update(result="PASS", seed_pid=seed_pid, repair_pid=repair_pid, verify_pid=verify_pid,
-                    changed_templates=1, archive_sha256=sha(archives[0]),
+                    changed_templates=1, archive_sha256=archive_digest,
                     placed_amount=MAXIMUM + 7, portable_amount=32)
     manifest.write_text(json.dumps(evidence, indent=2) + "\n")
     print("PASS: native exact v84 Networks Doctor, one model-only change, conserved placed/portable stock, clean ordinary restart")
