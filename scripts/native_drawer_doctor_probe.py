@@ -25,7 +25,10 @@ CORE_HEAD = "3cb1302d8965ab8142cd633b852faf8c93bfdbee"
 # PR checkout used this merge commit; its tree is exactly CORE_HEAD.
 CORE_BUILT_COMMIT = "f4898309dc09da438c4d385c77259a923257399e"
 # The calling same-run job records the exact rebuilt Networks source and JAR hash.
-PAPER_SHA256 = "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364"
+PAPER_PINS = {
+    "26.3-273": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "26.4-64": "0836f9303b8a4e5b251c6029965f81447105d6123247a9e53ed9c212a47a6bea",
+}
 MAP_SHA256 = "b7f8a5c3fc7ff2d1f377c84c4d7792301fbc0dde313dc28da0a93abcdf01972c"
 OWNER = "00000000-0000-0000-0000-000000000084"
 MAXIMUM = 2147483647
@@ -227,6 +230,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("core", "networks", "server", "work-dir", "java-home"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--paper-build", choices=PAPER_PINS, default="26.3-273")
     parser.add_argument("--core-head", required=True)
     parser.add_argument("--networks-head", required=True)
     parser.add_argument("--core-sha256", required=True)
@@ -235,7 +239,7 @@ def main() -> None:
     require(args.core_head == CORE_HEAD, "Not the exact v84 integration source")
     require(re.fullmatch(r"[0-9a-f]{40}", args.networks_head) is not None, "Exact Networks source missing")
     for path, digest in ((args.core, args.core_sha256), (args.networks, args.networks_sha256),
-                         (args.server, PAPER_SHA256)):
+                         (args.server, PAPER_PINS[args.paper_build])):
         require(path.is_file() and zipfile.is_zipfile(path) and sha(path) == digest, f"Input SHA mismatch: {path}")
     with zipfile.ZipFile(args.core) as jar:
         require(hashlib.sha256(jar.read("item-models.yml")).hexdigest() == MAP_SHA256, "Exact v84 model map mismatch")
@@ -298,7 +302,8 @@ def main() -> None:
     evidence = {"receipt_backend": backend, "core_head": args.core_head, "core_built_commit": CORE_BUILT_COMMIT,
                 "networks_head": args.networks_head, "mojang_sha256": expected,
                 "core_sha256": args.core_sha256, "networks_sha256": args.networks_sha256,
-                "server_sha256": PAPER_SHA256, "map_sha256": MAP_SHA256}
+                "paper_build": args.paper_build, "server_sha256": PAPER_PINS[args.paper_build],
+                "map_sha256": MAP_SHA256}
     manifest = root / "inputs.json"
     manifest.write_text(json.dumps(evidence, indent=2) + "\n")
 
@@ -333,7 +338,8 @@ def main() -> None:
                     changed_templates=1, archive_sha256=archive_digest,
                     placed_amount=MAXIMUM + 7, portable_amount=32)
     manifest.write_text(json.dumps(evidence, indent=2) + "\n")
-    print("PASS: native exact v84 Networks Doctor, one model-only change, conserved placed/portable stock, clean ordinary restart")
+    print(f"PASS: native v84 Networks Doctor on Paper {args.paper_build} ({backend}), "
+          "one model-only change, conserved placed/portable stock, clean ordinary restart")
 
 
 if __name__ == "__main__":

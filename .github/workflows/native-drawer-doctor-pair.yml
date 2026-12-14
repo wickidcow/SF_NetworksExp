@@ -15,10 +15,17 @@ concurrency:
 
 jobs:
   native-pair:
+    name: Doctor on Paper ${{ matrix.paper.build }} / ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        paper:
+          - build: '26.3-273'
+            sha256: 2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364
+          # Same experimental launcher as core compatibility/paper-26.4-final-build64.json.
+          - build: '26.4-64'
+            sha256: 0836f9303b8a4e5b251c6029965f81447105d6123247a9e53ed9c212a47a6bea
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -30,7 +37,8 @@ jobs:
       CORE_TREE: 32b9983a52a368b39d3d99dad5022376bef78d9c
       CORE_ARTIFACT: '16705881395'
       CORE_ARCHIVE_SHA256: 4f3a54186f21b4bf56517cabc3407f285900926668f937b467657a2687101427
-      PAPER_SHA256: 2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364
+      PAPER_BUILD: ${{ matrix.paper.build }}
+      PAPER_SHA256: ${{ matrix.paper.sha256 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -95,7 +103,7 @@ jobs:
           set -euo pipefail
           python -m py_compile scripts/native_drawer_doctor_probe.py
           curl --fail --location --silent --show-error --retry 2 --max-time 240 \
-            "https://fill-data.papermc.io/v1/objects/$PAPER_SHA256/paper-26.3-273.jar" \
+            "https://fill-data.papermc.io/v1/objects/$PAPER_SHA256/paper-$PAPER_BUILD.jar" \
             -o .ci/doctor-pair/paper.jar
           printf '%s  %s\n' "$PAPER_SHA256" .ci/doctor-pair/paper.jar | sha256sum --check
           core_hash="$(sha256sum .ci/doctor-pair/Slimefun-Legacy-doctor.jar | cut -d ' ' -f 1)"
@@ -103,7 +111,7 @@ jobs:
           python scripts/native_drawer_doctor_probe.py \
             --core .ci/doctor-pair/Slimefun-Legacy-doctor.jar \
             --networks .ci/doctor-pair/SF_Networks1.0.71.jar \
-            --server .ci/doctor-pair/paper.jar \
+            --server .ci/doctor-pair/paper.jar --paper-build "$PAPER_BUILD" \
             --java-home "$JAVA_HOME" --work-dir build/native-drawer-doctor \
             --core-head "$CORE_HEAD" --networks-head "$NETWORKS_HEAD" \
             --core-sha256 "$core_hash" --networks-sha256 "$NETWORKS_JAR_SHA256"
@@ -111,7 +119,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: native-v84-networks-drawer-doctor-${{ matrix.os }}
+          name: native-v84-networks-drawer-doctor-${{ matrix.os }}-${{ matrix.paper.build }}
           path: |
             .ci/doctor-pair/*-run.json
             .ci/doctor-pair/*-artifact.json
