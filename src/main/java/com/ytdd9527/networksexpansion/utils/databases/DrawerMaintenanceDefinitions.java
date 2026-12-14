@@ -10,6 +10,8 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.items.ItemState;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.attributes.NotConfigurable;
+import io.github.thebusybiscuit.slimefun4.core.attributes.WitherProof;
+import io.github.thebusybiscuit.slimefun4.core.handlers.BlockBreakHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -22,6 +24,11 @@ import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.Wither;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.jetbrains.annotations.NotNull;
 
 /**
  * Read-only Slimefun ID definitions for maintenance-only drawer classification.
@@ -67,7 +74,7 @@ public final class DrawerMaintenanceDefinitions {
      * selection. The caller must leave query workers, listeners and shared
      * tickers unstarted, and must require a full restart before normal runtime.
      *
-     * @return number of registered sterile, handler-free definitions
+     * @return number of registered sterile, gameplay-free definitions
      */
     public static int registerSterileDefinitions(Networks owner) {
         if (owner == null || owner != Networks.getInstance() || !owner.isEnabled()
@@ -174,14 +181,38 @@ public final class DrawerMaintenanceDefinitions {
         return Boolean.TRUE.equals(saved);
     }
 
-    /** Never invoke preRegister on a live machine subclass. No handlers or recipes. */
-    private static final class SterileItem extends SlimefunItem implements NotConfigurable {
+    /**
+     * No gameplay handlers or recipes. A protective break veto is deliberately
+     * present: absence of a handler is not a veto in core block destruction.
+     */
+    private static final class SterileItem extends SlimefunItem implements NotConfigurable, WitherProof {
         private SterileItem(ItemGroup group, ItemStack template, String id) {
             super(group, template, id, RecipeType.NULL, new ItemStack[9]);
             setHidden(true);
             setUseableInWorkbench(false);
             enchantable = false;
             disenchantable = false;
+        }
+
+        @Override
+        public boolean canUse(@NotNull Player player, boolean sendMessage) {
+            return false;
+        }
+
+        @Override
+        public void preRegister() {
+            addItemHandler(new BlockBreakHandler(false, false) {
+                @Override
+                public void onPlayerBreak(@NotNull BlockBreakEvent event, @NotNull ItemStack item,
+                        @NotNull List<ItemStack> drops) {
+                    event.setCancelled(true);
+                }
+            });
+        }
+
+        @Override
+        public void onAttack(@NotNull Block block, @NotNull Wither wither) {
+            // No particles, drops, block mutation or world access.
         }
 
         @Override

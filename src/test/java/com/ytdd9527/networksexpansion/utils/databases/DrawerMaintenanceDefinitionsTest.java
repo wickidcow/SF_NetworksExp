@@ -79,6 +79,10 @@ class DrawerMaintenanceDefinitionsTest {
         assertTrue(source.contains("RecipeType.NULL"));
         assertTrue(source.contains("new ItemStack(official)"));
         assertFalse(source.contains("new BlockMenuPreset"));
+        assertTrue(source.contains("public boolean canUse(@NotNull Player player"));
+        assertTrue(source.contains("new BlockBreakHandler(false, false)"));
+        assertTrue(source.contains("event.setCancelled(true)"));
+        assertTrue(source.contains("implements NotConfigurable, WitherProof"));
     }
 
     private static Set<String> names(java.util.List<java.lang.reflect.Field> fields) {

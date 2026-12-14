@@ -80,7 +80,10 @@ class DrawerMaintenanceCoordinatorTest {
         int identity = startup.indexOf("DrawerDatabasePath.capture(database)");
         int definitions = startup.indexOf("SetupUtil.setupDoctorMaintenanceDefinitions()");
         int register = startup.indexOf("bridge.register(coordinator::acceptGrant)");
-        assertTrue(lease >= 0 && identity > lease && definitions > identity && register > definitions);
+        int playerFree = startup.indexOf("Bukkit.getOnlinePlayers().isEmpty()");
+        int protection = startup.indexOf("registerEvents(new DrawerMaintenanceProtection(), owner)");
+        assertTrue(playerFree >= 0 && lease > playerFree && identity > lease
+            && protection > identity && definitions > protection && register > definitions);
         assertTrue(startup.contains("Files.isRegularFile(database, LinkOption.NOFOLLOW_LINKS)"));
         assertFalse(startup.contains("new DataSource("));
         assertFalse(startup.contains("new QueryQueue("));

@@ -16,7 +16,7 @@ import org.bukkit.Bukkit;
 /**
  * Exclusive, restart-only Networks drawer maintenance startup.
  *
- * <p>No ordinary DataSource, QueryQueue, world listeners, Cargo handlers,
+ * <p>No ordinary DataSource, QueryQueue, gameplay listeners, Cargo handlers,
  * menu/tickers or auto-saves are started by this coordinator. A maintenance
  * generation is permanently ineligible for normal runtime; after core retires
  * its exact drawer receipt the operator must fully restart the server.
@@ -77,6 +77,9 @@ public final class DrawerMaintenanceCoordinator {
             throw new IllegalStateException("Core lacks the Networks drawer retirement acknowledgement contract");
         }
         bridge.requireStartupMaintenanceContract();
+        if (!Bukkit.getOnlinePlayers().isEmpty()) {
+            throw new IllegalStateException("Networks Doctor maintenance requires a stopped-server, player-free restart");
+        }
         if (!generation.enterMaintenanceOnly()) {
             throw new IllegalStateException("Cannot reuse a Networks startup generation for maintenance");
         }
@@ -98,6 +101,9 @@ public final class DrawerMaintenanceCoordinator {
             // Refuse unsupported directory durability before registering an owner
             // that could cause core to persist a new pending checkpoint.
             DrawerTextureReceiptFiles.forceDirectory(directory);
+            // Protection-only events must be installed before publishing any
+            // sterile definition. They stay active until the plugin shuts down.
+            Bukkit.getPluginManager().registerEvents(new DrawerMaintenanceProtection(), owner);
             // Only maintenance admission may initialize read-only template inputs.
             prepareReadOnlyDefinitions.run();
             // Prepare the *actual* known Slimefun item IDs via sterile templates.
