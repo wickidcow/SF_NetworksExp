@@ -508,6 +508,19 @@ require("DrawerTextureCoreBridge.requireOrdinaryStartup(Networks.getInstance())"
         and 'Status.PENDING : Status.UNAVAILABLE' in drawer_startup_observation
         and 'status != DrawerTextureStartupObservation.Status.NO_PENDING_CHECKPOINT' in drawer_core_bridge,
         "drawer startup must establish core observation under owner lease before database mutation; legacy false is unavailable")
+drawer_generation_source = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerStartupGeneration.java")
+drawer_boot_source = read("src/main/java/io/github/sefiraat/networks/Networks.java")
+require("this(productionStartupObservation());" in data_source
+        and "Networks.claimDrawerDatabaseStartup()" in data_source
+        and data_source.index("Networks.claimDrawerDatabaseStartup()") < data_source.index("connect(java.util.Objects.requireNonNull(startupObservation))")
+        and data_source.count("!current.getAsBoolean()") >= 2
+        and drawer_boot_source.index("generation.beginOrdinaryDatabaseStartup()") < drawer_boot_source.index("queryQueue.startThread()") < drawer_boot_source.index("dataSource = new DataSource()")
+        and "generation.claimOrdinaryDatabaseOpen()" in drawer_boot_source
+        and "drawerStartupGeneration == generation" in drawer_boot_source
+        and "generation.publishDatabaseRuntime()" in drawer_boot_source
+        and "phase.compareAndSet(Phase.DATABASE_STARTING, Phase.DATABASE_OPENING)" in drawer_generation_source
+        and "phase.compareAndSet(Phase.DATABASE_OPENING, Phase.RUNTIME)" in drawer_generation_source,
+        "ordinary drawer startup must consume one current generation permit before filesystem access")
 drawer_template_persistence = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerTemplatePersistence.java")
 require("DrawerLegacyStockFold.fold(connection);" in data_source
         and "DrawerLegacyStockFold.requireKnownSchema(connection);" in data_source

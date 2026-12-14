@@ -32,6 +32,11 @@ final class DrawerTextureAdmission {
             + " OR typeof(Item) <> 'text' OR length(Item) = 0 OR instr(Item, char(0)) > 0 LIMIT 1", "item template");
         requireNoRow(connection, "SELECT 1 FROM main.Container WHERE " + invalidInt("ContainerID")
             + " LIMIT 1", "container identity");
+        // SQLite casts REAL to decimal text before BLOB conversion; distinct
+        // floating-point values can therefore share the legacy receipt digest.
+        // These fields are historically integral. Never repair ambiguous rows.
+        requireNoRow(connection, "SELECT 1 FROM main.Container WHERE typeof(SizeType) = 'real'"
+            + " OR typeof(IsPlaced) = 'real' LIMIT 1", "non-exact real-valued container ledger");
         requireNoRow(connection, "SELECT 1 FROM main.ItemStored WHERE " + invalidInt("ContainerID")
             + " OR " + invalidInt("ItemID") + " OR " + invalidInt("Amount") + " LIMIT 1", "stock identity or amount");
         requireNoRow(connection, "SELECT 1 FROM main.ItemStored s WHERE NOT EXISTS "

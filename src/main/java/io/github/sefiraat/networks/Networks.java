@@ -49,6 +49,7 @@ import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 
 public class Networks extends JavaPlugin implements SlimefunAddon {
@@ -95,6 +96,21 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     public static boolean isDrawerRuntimeActive() {
         DrawerStartupGeneration generation = drawerStartupGeneration;
         return generation != null && generation.isRuntimeActive();
+    }
+
+    /** One ordinary database constructor per selected, current primary-thread startup. */
+    public static BooleanSupplier claimDrawerDatabaseStartup() throws SQLException {
+        Networks owner = instance;
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        if (owner == null || generation == null || !owner.ordinaryStartupSelected
+            || !Bukkit.isPrimaryThread() || !owner.isEnabled()
+            || Bukkit.getPluginManager().getPlugin("Networks") != owner
+            || !generation.claimOrdinaryDatabaseOpen()) {
+            throw new SQLException("Networks ordinary database startup permit unavailable");
+        }
+        return () -> instance == owner && drawerStartupGeneration == generation
+            && generation.isOrdinaryDatabaseOpening() && Bukkit.isPrimaryThread()
+            && owner.isEnabled() && Bukkit.getPluginManager().getPlugin("Networks") == owner;
     }
 
     /** Read-only identity of a maintenance-only boot, never a gameplay admission. */
@@ -194,6 +210,9 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             supportedPluginManager = new SupportedPluginManager();
 
             if (configManager.isNetworksExpansionEnabled()) {
+                if (!generation.beginOrdinaryDatabaseStartup()) {
+                    throw new IllegalStateException("Networks cannot reserve its ordinary database startup");
+                }
                 startupStage = "starting the ordered drawer database worker";
                 getLogger().info(getLocalizationService().getString("messages.startup.creating-query-queue"));
                 queryQueue = new QueryQueue();
@@ -253,7 +272,9 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 && (dataSource == null || !dataSource.isDrawerRuntimeReady())) {
                 throw new IllegalStateException("Networks private drawer runtime is not ready");
             }
-            if (!generation.publishRuntime()) {
+            boolean admitted = configManager.isNetworksExpansionEnabled()
+                ? generation.publishDatabaseRuntime() : generation.publishRuntime();
+            if (!admitted) {
                 throw new IllegalStateException("Networks startup generation cannot enter runtime");
             }
             startupComplete = true;

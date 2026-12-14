@@ -314,7 +314,16 @@ final class DrawerTextureReceipt {
             "SELECT " + select + " FROM main." + table + " ORDER BY " + select)) {
             while (rows.next()) {
                 put(digest, "row");
-                for (int i = 1; i <= fields.size(); i++) put(digest, rows.getString(i));
+                for (int i = 1; i <= fields.size(); i += 2) {
+                    String type = rows.getString(i);
+                    // Preserve the original digest for every supported value.
+                    // Reject REAL before hashing its lossy SQLite text representation.
+                    if ("real".equals(type)) {
+                        throw new SQLException("Drawer ledger contains a REAL value with ambiguous receipt bytes");
+                    }
+                    put(digest, type);
+                    put(digest, rows.getString(i + 1));
+                }
             }
         }
         put(digest, "end");

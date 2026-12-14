@@ -69,7 +69,22 @@ public final class DataSource implements AutoCloseable {
     }
 
     public DataSource() throws ClassNotFoundException, SQLException {
-        this(() -> DrawerTextureCoreBridge.requireOrdinaryStartup(Networks.getInstance()));
+        this(productionStartupObservation());
+    }
+
+    private static StartupObservation productionStartupObservation() throws SQLException {
+        // Claim before entering the constructor that can touch the filesystem.
+        var current = Networks.claimDrawerDatabaseStartup();
+        return () -> {
+            if (!current.getAsBoolean()) {
+                throw new SQLException("Networks ordinary database startup owner retired");
+            }
+            // Recheck the core under the exclusive lease, not just before acquiring it.
+            DrawerTextureCoreBridge.requireOrdinaryStartup(Networks.getInstance());
+            if (!current.getAsBoolean()) {
+                throw new SQLException("Networks ordinary database startup owner retired");
+            }
+        };
     }
 
     // Package-private seam for isolated database fixtures without a loaded core.

@@ -59,6 +59,45 @@ class DrawerStartupGenerationTest {
     }
 
     @Test
+    void databasePermitIsSingleUseAndCannotPromoteMaintenanceOrIncompleteStartup() {
+        var generation = new DrawerStartupGeneration();
+        assertFalse(generation.claimOrdinaryDatabaseOpen());
+        assertFalse(generation.publishDatabaseRuntime());
+        assertTrue(generation.beginOrdinaryDatabaseStartup());
+        assertFalse(generation.beginOrdinaryDatabaseStartup());
+        assertFalse(generation.enterMaintenanceOnly());
+        assertFalse(generation.publishRuntime());
+        assertFalse(generation.publishDatabaseRuntime());
+        assertTrue(generation.claimOrdinaryDatabaseOpen());
+        assertTrue(generation.isOrdinaryDatabaseOpening());
+        assertFalse(generation.claimOrdinaryDatabaseOpen());
+        assertFalse(generation.publishRuntime());
+        assertTrue(generation.publishDatabaseRuntime());
+        assertFalse(generation.isOrdinaryDatabaseOpening());
+        assertTrue(generation.isRuntimeActive());
+        assertFalse(generation.claimOrdinaryDatabaseOpen());
+        var maintenance = new DrawerStartupGeneration();
+        assertTrue(maintenance.enterMaintenanceOnly());
+        assertFalse(maintenance.beginOrdinaryDatabaseStartup());
+        assertFalse(maintenance.claimOrdinaryDatabaseOpen());
+        assertFalse(maintenance.publishDatabaseRuntime());
+    }
+
+    @Test
+    void retiredDatabasePermitCannotAdmitOrBeClaimedAgain() {
+        for (boolean claim : new boolean[] {false, true}) {
+            var generation = new DrawerStartupGeneration();
+            assertTrue(generation.beginOrdinaryDatabaseStartup());
+            if (claim) assertTrue(generation.claimOrdinaryDatabaseOpen());
+            generation.retireFailed();
+            assertFalse(generation.isOrdinaryDatabaseOpening());
+            assertFalse(generation.claimOrdinaryDatabaseOpen());
+            assertFalse(generation.publishDatabaseRuntime());
+            assertFalse(generation.publishRuntime());
+        }
+    }
+
+    @Test
     void concurrentRetirementVersusRuntimePublicationHasNoRevivedOwner() throws Exception {
         for (int attempt = 0; attempt < 96; attempt++) {
             var generation = new DrawerStartupGeneration();

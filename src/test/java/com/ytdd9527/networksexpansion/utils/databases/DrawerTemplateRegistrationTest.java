@@ -400,7 +400,7 @@ class DrawerTemplateRegistrationTest {
         for (Path marker : List.of(receipt, temporary)) {
             byte[] evidence = "unclassified fixture evidence".getBytes(java.nio.charset.StandardCharsets.UTF_8);
             Files.write(marker, evidence);
-            SQLException failure = assertThrows(SQLException.class, DataSource::new);
+            SQLException failure = assertThrows(SQLException.class, () -> new DataSource(() -> { }));
             assertTrue(failure.getMessage().contains("Unresolved Networks drawer texture migration receipt"));
             assertArrayEquals(evidence, Files.readAllBytes(marker));
             assertArrayEquals(templateBefore, Files.readAllBytes(templateJournal));
@@ -970,7 +970,7 @@ class DrawerTemplateRegistrationTest {
     void secondRuntimeCannotAcquireDrawerOwnerOrCreateBackup() throws Exception {
         assertTrue(source.isOpen());
         Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);
-        SQLException failure = assertThrows(SQLException.class, DataSource::new);
+        SQLException failure = assertThrows(SQLException.class, () -> new DataSource(() -> { }));
         assertTrue(failure.getMessage().contains("exclusive Networks drawer database ownership"));
         assertTrue(source.isOpen(), "A refused second startup must not retire the original connection");
         assertFalse(Files.exists(directory.resolve("database-backups")));
@@ -995,7 +995,7 @@ class DrawerTemplateRegistrationTest {
         try {
             source.close();
             assertSame(uncertain, connectionField.get(source));
-            SQLException failure = assertThrows(SQLException.class, DataSource::new);
+            SQLException failure = assertThrows(SQLException.class, () -> new DataSource(() -> { }));
             assertTrue(failure.getMessage().contains("exclusive Networks drawer database ownership"));
             assertFalse(actual.isClosed(), "Fixture's real database connection must still be open");
         } finally {

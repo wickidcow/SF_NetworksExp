@@ -113,6 +113,24 @@ class DrawerShutdownReceiptTest {
     }
 
     @Test
+    void ordinaryPublicConstructorWithoutStartupPermitRefusesBeforeFilesystem() throws Exception {
+        Path absent = directory.resolve("unapproved-startup");
+        Networks previous = Networks.getInstance();
+        Networks unapproved = mock(Networks.class);
+        when(unapproved.getDataFolder()).thenReturn(absent.toFile());
+        field("instance").set(null, unapproved);
+        try {
+            java.sql.SQLException failure = assertThrows(java.sql.SQLException.class, DataSource::new);
+            assertTrue(failure.getMessage().contains("ordinary database startup permit"));
+            org.mockito.Mockito.verify(unapproved, org.mockito.Mockito.never()).getDataFolder();
+            assertFalse(Files.exists(absent));
+            assertTrue(source.isOpen(), "A rejected constructor cannot close the original owner");
+        } finally {
+            field("instance").set(null, previous);
+        }
+    }
+
+    @Test
     void unstartedSaveKeepsDetachedAbsoluteAmountAfterRestart() throws Exception {
         seed(3, 10);
         try (PausedWorker ignored = pauseWorker()) {
@@ -371,7 +389,7 @@ class DrawerShutdownReceiptTest {
         assertTrue(queue.shutdown(5_000));
         source.close();
         config.set("database.recovery-journal", false);
-        assertThrows(java.sql.SQLException.class, DataSource::new);
+        assertThrows(java.sql.SQLException.class, () -> new DataSource(() -> { }));
         assertArrayEquals(original, Files.readAllBytes(journal));
         assertEquals(Map.of("7:3", 10), rows());
         config.set("database.recovery-journal", true);
@@ -389,7 +407,7 @@ class DrawerShutdownReceiptTest {
         byte[] original = Files.readAllBytes(journal);
         assertTrue(queue.shutdown(5_000));
         source.close();
-        assertThrows(java.sql.SQLException.class, DataSource::new);
+        assertThrows(java.sql.SQLException.class, () -> new DataSource(() -> { }));
         assertArrayEquals(original, Files.readAllBytes(journal));
         assertEquals("ambiguous newer intent", Files.readString(temporary));
         assertEquals(Map.of("7:3", 10), rows());
