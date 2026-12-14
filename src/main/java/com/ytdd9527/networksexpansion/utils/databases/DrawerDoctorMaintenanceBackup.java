@@ -1,0 +1,106 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
+
+/** Independent, non-pruning backup for an exclusive pre-hydration Doctor pass. */
+final class DrawerDoctorMaintenanceBackup {
+    private static final String ROOT = "doctor-drawer-backups";
+    private static final String COMPLETE = "verified-before-images";
+    private DrawerDoctorMaintenanceBackup() { }
+
+    static Path create(Path database, DrawerDatabaseLease lease, BooleanSupplier current) throws IOException {
+        Objects.requireNonNull(current);
+        Path directory = database.getParent();
+        var binding = DrawerDatabasePath.capture(database);
+        BooleanSupplier owned = () -> !Thread.currentThread().isInterrupted()
+            && current.getAsBoolean() && lease.owns(directory) && binding.isCurrent(database);
+        requireOwner(owned);
+        Path root = directory.resolve(ROOT);
+        if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(root);
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !root.equals(root.toRealPath())) {
+            throw new IOException("Unsafe Networks Doctor backup directory");
+        }
+        DrawerTextureReceiptFiles.forceDirectory(directory);
+        Path target = Files.createTempDirectory(root, "pass-");
+        Map<Path, BasicFileAttributes> originals = new LinkedHashMap<>();
+        String dbName = database.getFileName().toString();
+        String texture = DrawerTextureStartupGuard.FILE_NAME;
+        for (String name : List.of(dbName, dbName + "-wal", dbName + "-shm", dbName + "-journal",
+                DrawerRecoveryJournal.FILE_NAME, DrawerRecoveryJournal.FILE_NAME + ".tmp",
+                DrawerTemplateJournal.FILE_NAME, DrawerTemplateJournal.FILE_NAME + ".tmp",
+                texture, texture + ".tmp")) {
+            Path source = directory.resolve(name);
+            requireOwner(owned);
+            if (!source.equals(database) && Files.notExists(source, LinkOption.NOFOLLOW_LINKS)) {
+                originals.put(source, null);
+                continue;
+            }
+            var before = ordinary(source);
+            Path copy = target.resolve(name);
+            Files.copy(source, copy, LinkOption.NOFOLLOW_LINKS);
+            try (var out = FileChannel.open(copy, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                out.force(true);
+            }
+            requireUnchanged(source, before, copy);
+            originals.put(source, before);
+        }
+        for (var entry : originals.entrySet()) {
+            requireOwner(owned);
+            if (entry.getValue() == null) {
+                if (!Files.notExists(entry.getKey(), LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("Drawer recovery evidence appeared during backup");
+                }
+            } else {
+                requireUnchanged(entry.getKey(), entry.getValue(), target.resolve(entry.getKey().getFileName()));
+            }
+        }
+        DrawerTextureReceiptFiles.forceDirectory(target);
+        DrawerTextureReceiptFiles.forceDirectory(root);
+        requireOwner(owned);
+        // A partial directory is never represented as a verified backup. No
+        // existing backup or original receipt is deleted, even on failure.
+        try (var marker = FileChannel.open(target.resolve(COMPLETE),
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            marker.force(true);
+        }
+        DrawerTextureReceiptFiles.forceDirectory(target);
+        requireOwner(owned);
+        return target;
+    }
+
+    private static BasicFileAttributes ordinary(Path source) throws IOException {
+        var attrs = Files.readAttributes(source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile() || attrs.fileKey() == null) {
+            throw new IOException("Drawer backup source has no ordinary file identity: " + source.getFileName());
+        }
+        return attrs;
+    }
+
+    private static void requireUnchanged(Path source, BasicFileAttributes before, Path copy) throws IOException {
+        var copied = ordinary(copy);
+        if (before.fileKey().equals(copied.fileKey()) || before.size() != copied.size()
+                || Files.mismatch(source, copy) != -1L) {
+            throw new IOException("Drawer backup bytes or independent copy differ: " + source.getFileName());
+        }
+        var after = ordinary(source);
+        if (!before.fileKey().equals(after.fileKey()) || before.size() != after.size()
+                || !before.lastModifiedTime().equals(after.lastModifiedTime())) {
+            throw new IOException("Drawer backup source changed: " + source.getFileName());
+        }
+    }
+
+    private static void requireOwner(BooleanSupplier owned) throws IOException {
+        if (!owned.getAsBoolean()) throw new IOException("Networks Doctor backup ownership lost");
+    }
+}

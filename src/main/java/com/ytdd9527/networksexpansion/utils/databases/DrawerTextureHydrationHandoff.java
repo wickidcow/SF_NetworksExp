@@ -65,6 +65,10 @@ final class DrawerTextureHydrationHandoff implements AutoCloseable {
         }
     }
 
+    synchronized boolean isClaimed() {
+        return consumed;
+    }
+
     private void requireCurrent() throws IOException, SQLException {
         if (!retired.getAsBoolean() || !lease.owns(database.getParent()) || !binding.isCurrent(database)) {
             throw new IOException("Drawer retirement or exclusive database ownership is not verified");

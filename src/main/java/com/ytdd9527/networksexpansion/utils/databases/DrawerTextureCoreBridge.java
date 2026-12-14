@@ -173,6 +173,15 @@ final class DrawerTextureCoreBridge {
         return DrawerDoctorStartupPreflight.MaintenanceStatus.valueOf(((Enum<?>) state).name());
     }
 
+    /** Only a sealed, fully cooperating startup owner may advertise migration support. */
+    void requireStartupMaintenanceContract() {
+        requirePrimary();
+        if (classify == null || reportProgress == null || retirementAcknowledged == null
+                || observeMaintenanceStatus() == DrawerDoctorStartupPreflight.MaintenanceStatus.UNAVAILABLE) {
+            throw new IllegalStateException("Exact Slimefun Doctor startup maintenance contract is unavailable");
+        }
+    }
+
     boolean register(Consumer<Grant> callback) {
         requirePrimary();
         Objects.requireNonNull(callback);
