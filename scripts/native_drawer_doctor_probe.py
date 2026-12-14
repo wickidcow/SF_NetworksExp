@@ -8,6 +8,7 @@ same saved state. Never pass a production server directory.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -42,7 +43,7 @@ def sha(path: Path) -> str:
 def snapshot(db: Path) -> dict:
     require(db.is_file(), "Missing stopped drawer database")
     # A new observer reads the saved state after the server has stopped.
-    with sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True) as sql:
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as sql:
         require(sql.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Drawer database integrity")
         require(not sql.execute("PRAGMA foreign_key_check").fetchall(), "Drawer foreign key violation")
         return {
@@ -144,6 +145,10 @@ def main() -> None:
         require(path.is_file() and zipfile.is_zipfile(path) and sha(path) == digest, f"Input SHA mismatch: {path}")
     with zipfile.ZipFile(args.core) as jar:
         require(hashlib.sha256(jar.read("item-models.yml")).hexdigest() == MAP_SHA256, "Exact v84 model map mismatch")
+        properties = dict(line.split("=", 1) for line in jar.read("git.properties").decode().splitlines()
+                          if line and not line.startswith("#") and "=" in line)
+        require(properties.get("git.source.commit") == CORE_HEAD
+                and properties.get("git.build.version") == "4.1.84", "Embedded exact v84 source/version mismatch")
     root = args.work_dir.resolve()
     root.mkdir(parents=True, exist_ok=False)
     java = args.java_home.resolve() / "bin/java"

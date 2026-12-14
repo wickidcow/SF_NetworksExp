@@ -44,6 +44,8 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private boolean started;
     private boolean requested;
     private String phase;
+    private final java.util.concurrent.atomic.AtomicInteger ownerVerified = new java.util.concurrent.atomic.AtomicInteger();
+    private java.util.logging.Handler ownerProof;
 
     private Path file(String name) {
         return getDataFolder().toPath().getParent().resolve("native-drawer-doctor-" + name);
@@ -62,6 +64,18 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             require(List.of("seed", "repair", "verify").contains(phase), "Unknown fixture phase");
             if (!phase.equals("seed")) {
                 try (var in = Files.newInputStream(file("ids.properties"))) { ids.load(in); }
+            }
+            if (phase.equals("repair")) {
+                ownerProof = new java.util.logging.Handler() {
+                    @Override public void publish(java.util.logging.LogRecord record) {
+                        if (record.getMessage().contains("Networks private drawer numeric Doctor verified 1 template(s).")) {
+                            ownerVerified.incrementAndGet();
+                        }
+                    }
+                    @Override public void flush() { }
+                    @Override public void close() { }
+                };
+                Networks.getInstance().getLogger().addHandler(ownerProof);
             }
         } catch (Exception failure) {
             fail(failure);
@@ -178,9 +192,10 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             "Core did not report a complete pass");
         require(doctor.getNetworksMaintenanceStatus(Networks.getInstance()).name().equals("NO_PENDING_CHECKPOINT"),
             "Core retirement not observed");
-        // Core acknowledgement precedes the addon's final independent ledger
-        // readback. The stopped-server harness also requires its unique success log.
-        return true;
+        // Core acknowledgement precedes the addon's independent ledger readback.
+        // Do not stop the server in that window; wait for the actual owner proof.
+        require(ownerVerified.get() <= 1, "Duplicate maintenance worker proof");
+        return ownerVerified.get() == 1;
     }
 
     private boolean verify() throws Exception {
@@ -227,6 +242,12 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         require(before.setItemMeta(meta) && Arrays.equals(before.serializeAsBytes(), after.serializeAsBytes()),
             "Persisted repair changed something other than the first numeric model");
         return true;
+    }
+
+    @Override public void onDisable() {
+        if (ownerProof != null && Networks.getInstance() != null) {
+            Networks.getInstance().getLogger().removeHandler(ownerProof);
+        }
     }
 
     private int id(String key) { return Integer.parseInt(ids.getProperty(key)); }
