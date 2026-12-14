@@ -8,6 +8,8 @@ import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.implementation.machines.unit.NetworksDrawer;
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerGameplayFixture;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerStartupGeneration;
 import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.network.stackcaches.ItemRequest;
 import io.github.sefiraat.networks.managers.SupportedPluginManager;
@@ -45,6 +47,7 @@ class DrawerInvalidBalanceTest {
     private final Location location = new Location(null, 14, 64, 14);
     private MockedStatic<DataStorage> persistence;
     private MockedStatic<Networks> networks;
+    private DrawerStartupGeneration generation;
     private ItemStack template;
 
     @BeforeEach
@@ -56,6 +59,7 @@ class DrawerInvalidBalanceTest {
         ConfigManager config = mock(ConfigManager.class);
         SupportedPluginManager supported = mock(SupportedPluginManager.class);
         networks.when(Networks::getInstance).thenReturn(plugin);
+        generation = DrawerGameplayFixture.admit(networks);
         networks.when(Networks::getConfigManager).thenReturn(config);
         networks.when(Networks::getSupportedPluginManager).thenReturn(supported);
         integrations.when(SupportedPluginManager::getInstance).thenReturn(supported);
@@ -156,8 +160,7 @@ class DrawerInvalidBalanceTest {
         ItemStack incoming = template.asQuantity(13);
         ItemStack before = incoming.clone();
         {
-            DataSource source = mock(DataSource.class);
-            networks.when(Networks::getDataSource).thenReturn(source);
+            DataSource source = DrawerGameplayFixture.readySource(networks);
             when(source.isQuarantined()).thenReturn(true);
             drawer.depositItemStack0(location, incoming, false);
             assertEquals(0, drawer.addStoredItem0(location, incoming, 13, false, false));
@@ -181,8 +184,7 @@ class DrawerInvalidBalanceTest {
         ItemContainer stored = drawer.getStoredItemsMap().get(3);
         ItemStack incoming = template.asQuantity(13);
         {
-            DataSource source = mock(DataSource.class);
-            networks.when(Networks::getDataSource).thenReturn(source);
+            DataSource source = DrawerGameplayFixture.readySource(networks);
             var fault = new java.util.concurrent.atomic.AtomicBoolean();
             when(source.isQuarantined()).thenAnswer(call -> fault.get());
             int consumed = drawer.depositFromVerifiedSource(location, stored, incoming, 13,
@@ -207,8 +209,7 @@ class DrawerInvalidBalanceTest {
         StorageUnitData drawer = drawer(16);
         ItemContainer stored = drawer.getStoredItemsMap().get(3);
         {
-            DataSource source = mock(DataSource.class);
-            networks.when(Networks::getDataSource).thenReturn(source);
+            DataSource source = DrawerGameplayFixture.readySource(networks);
             var fault = new java.util.concurrent.atomic.AtomicBoolean();
             when(source.isQuarantined()).thenAnswer(call -> fault.get());
             int credited = drawer.withdrawToVerifiedDestination(location, stored, 16, true,
@@ -231,8 +232,7 @@ class DrawerInvalidBalanceTest {
 
     @Test
     void quarantinedBreakCancelsBeforeAccessingBlockMenuOrStorage() {
-        DataSource source = mock(DataSource.class);
-        networks.when(Networks::getDataSource).thenReturn(source);
+        DataSource source = DrawerGameplayFixture.readySource(networks);
         when(source.isQuarantined()).thenReturn(true);
         NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
         BlockBreakEvent event = mock(BlockBreakEvent.class);
@@ -246,8 +246,7 @@ class DrawerInvalidBalanceTest {
 
     @Test
     void quarantinedTickerDoesNotCleanZeroStockOrReadBlockAndNormalTickerStillCleans() throws Exception {
-        DataSource source = mock(DataSource.class);
-        networks.when(Networks::getDataSource).thenReturn(source);
+        DataSource source = DrawerGameplayFixture.readySource(networks);
         when(source.isQuarantined()).thenReturn(true);
         NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
         Block block = mock(Block.class);
@@ -352,8 +351,7 @@ class DrawerInvalidBalanceTest {
 
     @Test
     void quarantinedHydrationAndModeChangesDoNotAccessStorageOrMenu() throws Exception {
-        DataSource source = mock(DataSource.class);
-        networks.when(Networks::getDataSource).thenReturn(source);
+        DataSource source = DrawerGameplayFixture.readySource(networks);
         when(source.isQuarantined()).thenReturn(true);
         NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
         BlockMenu menu = mock(BlockMenu.class);
@@ -369,6 +367,24 @@ class DrawerInvalidBalanceTest {
             menus.verifyNoInteractions();
             persistence.verifyNoInteractions();
         }
+    }
+
+    @Test
+    void retiredStartupGenerationRejectsPreviouslyHydratedDrawerBeforeWorldAccess() throws Exception {
+        assertFalse(DataSource.isDrawerStorageUnavailable());
+        generation.retireStopping();
+        assertTrue(DataSource.isDrawerStorageUnavailable());
+        NetworksDrawer machine = mock(NetworksDrawer.class, CALLS_REAL_METHODS);
+        BlockBreakEvent event = mock(BlockBreakEvent.class);
+        machine.onBreak(event);
+        verify(event).setCancelled(true);
+        verifyNoMoreInteractions(event);
+        var tick = NetworksDrawer.class.getDeclaredMethod("onTick", Block.class);
+        tick.setAccessible(true);
+        Block block = mock(Block.class);
+        tick.invoke(machine, block);
+        verifyNoInteractions(block);
+        persistence.verifyNoInteractions();
     }
 
     @Test
@@ -435,8 +451,7 @@ class DrawerInvalidBalanceTest {
     @Test
     void directMutatorsAndNewTransfersRejectSqlQuarantine() {
         StorageUnitData drawer = drawer(16);
-        DataSource source = mock(DataSource.class);
-        networks.when(Networks::getDataSource).thenReturn(source);
+        DataSource source = DrawerGameplayFixture.readySource(networks);
         when(source.isQuarantined()).thenReturn(true);
         assertNewMutationsRefused(drawer);
         when(source.isQuarantined()).thenReturn(false);
