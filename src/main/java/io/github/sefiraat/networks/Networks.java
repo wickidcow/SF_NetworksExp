@@ -10,6 +10,7 @@ import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.core.services.LocalizationService;
 import com.ytdd9527.networksexpansion.setup.SetupUtil;
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerDoctorStartupPreflight;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import com.ytdd9527.networksexpansion.utils.databases.QueryQueue;
 import io.github.sefiraat.networks.commands.NetworksMain;
@@ -143,6 +144,12 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             supportedPluginManager = new SupportedPluginManager();
 
             if (configManager.isNetworksExpansionEnabled()) {
+                // Refuse unresolved core drawer maintenance *before* starting the SQL worker,
+                // opening CargoStorageUnits.db or hydrating its private templates/amounts.
+                // This gate cannot grant write authority or stand in for a paired owner.
+                startupStage = "checking Slimefun Doctor drawer recovery checkpoint";
+                DrawerDoctorStartupPreflight.requireNoPendingCheckpoint(this);
+
                 startupStage = "starting the ordered drawer database worker";
                 getLogger().info(getLocalizationService().getString("messages.startup.creating-query-queue"));
                 queryQueue = new QueryQueue();

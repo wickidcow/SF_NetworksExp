@@ -143,6 +143,36 @@ final class DrawerTextureCoreBridge {
         return (Boolean) invoke(pending, service, owner);
     }
 
+    /**
+     * V84's three-state read-only startup observation. The older boolean hint
+     * is intentionally not used: it can report false when authority is unavailable.
+     * NO_PENDING_CHECKPOINT never grants SQL write or Doctor repair authority.
+     */
+    DrawerDoctorStartupPreflight.MaintenanceStatus observeMaintenanceStatus() {
+        requirePrimary();
+        final Class<?> stateType;
+        final Method method;
+        try {
+            stateType = Class.forName(
+                "io.github.thebusybiscuit.slimefun4.core.services.stability.NetworksMaintenanceStatus",
+                false, grantType.getClassLoader());
+            method = exact(service.getClass(), "getNetworksMaintenanceStatus", stateType, Plugin.class);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Exact Slimefun Doctor drawer observation API is unavailable", failure);
+        }
+        if (!stateType.isEnum()
+            || !Arrays.equals(Arrays.stream(stateType.getEnumConstants())
+                    .map(value -> ((Enum<?>) value).name()).toArray(String[]::new),
+                new String[] {"NO_PENDING_CHECKPOINT", "PENDING", "UNAVAILABLE"})) {
+            throw new IllegalStateException("Incompatible Slimefun Doctor drawer status type");
+        }
+        Object state = invoke(method, service, owner);
+        if (state == null || state.getClass() != stateType) {
+            throw new IllegalStateException("Slimefun Doctor returned an invalid drawer status");
+        }
+        return DrawerDoctorStartupPreflight.MaintenanceStatus.valueOf(((Enum<?>) state).name());
+    }
+
     boolean register(Consumer<Grant> callback) {
         requirePrimary();
         Objects.requireNonNull(callback);
