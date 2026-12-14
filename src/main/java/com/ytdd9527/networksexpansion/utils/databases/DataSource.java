@@ -59,9 +59,14 @@ public final class DataSource implements AutoCloseable {
     private String lastBackup = "none";
 
     public DataSource() throws ClassNotFoundException, SQLException {
+        this(null);
+    }
+
+    /** The pre-hydration worker's verified same-lease handoff; not a public bypass. */
+    DataSource(@Nullable DrawerTextureHydrationHandoff handoff) throws ClassNotFoundException, SQLException {
         logger = Networks.getInstance().getLogger();
         try {
-            connect();
+            connect(handoff);
             verifyIntegrity();
             createTable();
             replayTemplateJournal();
@@ -69,6 +74,9 @@ public final class DataSource implements AutoCloseable {
             loadEnvironment();
             initCounters();
         } catch (ClassNotFoundException | SQLException | RuntimeException | LinkageError exception) {
+            if (handoff != null && databaseLease != null) {
+                Networks.getInstance().getDrawerDoctorLifecycle().revoke();
+            }
             close();
             throw exception;
         }
@@ -480,23 +488,34 @@ public final class DataSource implements AutoCloseable {
         }
     }
 
-    private void connect() throws SQLException, ClassNotFoundException {
-        // Second boundary after the Doctor preflight: no file, backup, lease or JDBC open
-        // may occur on a stale/duplicate plugin startup or after a revoked owner.
-        Networks.getInstance().getDrawerDoctorLifecycle().requireDatabaseStarting();
+    private void connect(@Nullable DrawerTextureHydrationHandoff handoff) throws SQLException, ClassNotFoundException {
+        // No file, backup, lease or JDBC open may occur on stale startup.
+        var lifecycle = Networks.getInstance().getDrawerDoctorLifecycle();
+        if (handoff == null) lifecycle.requireDatabaseStarting();
         File dataFolder = Networks.getInstance().getDataFolder();
-        if (!dataFolder.exists() && !dataFolder.mkdirs()) {
-            throw new IllegalStateException(
-                Lang.getString("messages.data-saving.error-occurred-when-creating-data-folder"));
-        }
-
         Path dataPath = dataFolder.toPath();
-        // Acquire the cooperative owner before backup, opening SQLite or inspecting
-        // recovery receipts. Keep it through shutdown until JDBC closure is confirmed.
-        try {
-            databaseLease = DrawerDatabaseLease.acquire(dataPath);
-        } catch (IOException exception) {
-            throw new SQLException("Could not acquire exclusive Networks drawer database ownership", exception);
+        if (handoff != null) {
+            if (!Bukkit.isPrimaryThread()) {
+                throw new IllegalStateException("Verified drawer hydration requires the primary thread");
+            }
+            // Claim the exact worker lease before hydration; do not create folders or
+            // acquire a second lock. The constructor owns it through ordinary close.
+            try {
+                dataPath = dataPath.toRealPath();
+                databaseLease = handoff.claim(lifecycle, dataPath);
+            } catch (IOException exception) {
+                throw new SQLException("Could not claim verified Networks drawer hydration handoff", exception);
+            }
+        } else {
+            if (!dataFolder.exists() && !dataFolder.mkdirs()) {
+                throw new IllegalStateException(
+                    Lang.getString("messages.data-saving.error-occurred-when-creating-data-folder"));
+            }
+            try {
+                databaseLease = DrawerDatabaseLease.acquire(dataPath);
+            } catch (IOException exception) {
+                throw new SQLException("Could not acquire exclusive Networks drawer database ownership", exception);
+            }
         }
         // Refuse before backup, schema changes, journal replay or cache publication.
         DrawerTextureStartupGuard.requireClear(dataPath);

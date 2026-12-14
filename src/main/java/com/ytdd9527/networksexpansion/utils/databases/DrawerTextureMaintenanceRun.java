@@ -20,6 +20,38 @@ final class DrawerTextureMaintenanceRun {
     private DrawerTextureMaintenanceRun() { }
 
     /**
+     * Worker-only pre-hydration entry. On success the caller must transfer or close
+     * the returned handoff; on failure it retains responsibility for the lease.
+     * The original exclusive lease is never dropped and reacquired between phases.
+     */
+    static DrawerTextureHydrationHandoff executeForStartup(DrawerTextureTransaction.ConnectionFactory factory,
+            DrawerDatabaseLease lease, Path database, DrawerTextureCoreBridge.Grant grant,
+            Consumer<Runnable> schedule, DrawerDoctorLifecycle lifecycle) throws Exception {
+        Objects.requireNonNull(grant);
+        Objects.requireNonNull(lifecycle);
+        boolean began = false;
+        try {
+            if (Bukkit.isPrimaryThread()) throw new IllegalStateException("Drawer maintenance requires a worker");
+            lifecycle.beginMaintenance();
+            began = true;
+            Path db = database.toAbsolutePath().normalize();
+            var binding = DrawerDatabasePath.capture(db);
+            execute(factory, lease, db, grant, schedule,
+                () -> lifecycle.state() == DrawerDoctorLifecycle.State.MAINTENANCE_RUNNING);
+            return DrawerTextureHydrationHandoff.afterRetirement(lifecycle, lease, db, binding,
+                grant::isRetirementAcknowledged);
+        } catch (Exception | Error failure) {
+            if (began) lifecycle.revoke();
+            try {
+                grant.close();
+            } catch (RuntimeException | Error closeFailure) {
+                if (closeFailure != failure) failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /**
      * The scheduler must submit each callback to the current primary-thread owner on a later tick.
      * Existing receipts must be explicitly recovered before calling. Never invoke from onEnable's
      * primary thread, and never release the lease or admit cache hydration while this runs.

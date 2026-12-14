@@ -992,6 +992,46 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void verifiedHandoffKeepsSameLeaseThroughRealDatabaseHydration() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        Path db = directory.toRealPath().resolve("CargoStorageUnits.db");
+        var lifecycle = new DrawerDoctorLifecycle();
+        lifecycle.beginMaintenance();
+        when(Networks.getInstance().getDrawerDoctorLifecycle()).thenReturn(lifecycle);
+        var lease = DrawerDatabaseLease.acquire(db.getParent());
+        // Before transfer the fixture owns the lease; after transfer only
+        // DataSource may close it, including when a later assertion fails.
+        boolean transferred = false;
+        try (var handoff = DrawerTextureHydrationHandoff.afterRetirement(lifecycle, lease, db,
+                 DrawerDatabasePath.capture(db), () -> true)) {
+            assertThrows(IllegalStateException.class, DataSource::new,
+                "Ordinary startup cannot hydrate during verified handoff");
+            queue = new QueryQueue();
+            field(Networks.class, "queryQueue").set(null, queue);
+            source = new DataSource(handoff);
+            transferred = true;
+            field(Networks.class, "dataSource").set(null, source);
+            queue.startThread();
+            assertTrue(queue.awaitDrained(5_000));
+            assertEquals(DrawerDoctorLifecycle.State.DATABASE_STARTING, lifecycle.state());
+            assertThrows(java.io.IOException.class, () -> handoff.claim(lifecycle, db.getParent()));
+            handoff.close();
+            assertTrue(lease.owns(db.getParent()), "Claimed handoff must not close the runtime lease");
+            assertThrows(java.io.IOException.class, () -> DrawerDatabaseLease.acquire(db.getParent()));
+            assertTrue(source.isOpen());
+            assertTrue(queue.shutdown(5_000));
+            source.close();
+            assertFalse(lease.owns(db.getParent()));
+            try (var newOwner = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertTrue(newOwner.owns(db.getParent()));
+            }
+        } finally {
+            if (!transferred) lease.close();
+        }
+    }
+
+    @Test
     void secondRuntimeCannotAcquireDrawerOwnerOrCreateBackup() throws Exception {
         assertTrue(source.isOpen());
         Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);

@@ -13,6 +13,8 @@ public final class DrawerDoctorLifecycle {
 
     public enum State {
         SEALED,
+        MAINTENANCE_RUNNING,
+        MAINTENANCE_VERIFIED,
         CHECKPOINT_CLEAR,
         DATABASE_STARTING,
         GAMEPLAY_ADMITTED,
@@ -20,6 +22,19 @@ public final class DrawerDoctorLifecycle {
     }
 
     private State state = State.SEALED;
+
+    // Package-private: only the pre-hydration maintenance worker/handoff may use these.
+    synchronized void beginMaintenance() {
+        transition(State.SEALED, State.MAINTENANCE_RUNNING);
+    }
+
+    synchronized void maintenanceVerified() {
+        transition(State.MAINTENANCE_RUNNING, State.MAINTENANCE_VERIFIED);
+    }
+
+    synchronized void beginVerifiedDatabaseStartup() {
+        transition(State.MAINTENANCE_VERIFIED, State.DATABASE_STARTING);
+    }
 
     /** Called only after a three-state Doctor checkpoint preflight succeeded. */
     public synchronized void checkpointClear() {

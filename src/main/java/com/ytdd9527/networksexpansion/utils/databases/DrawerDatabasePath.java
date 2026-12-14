@@ -35,6 +35,10 @@ final class DrawerDatabasePath {
         return fileKey;
     }
 
+    boolean isCurrent(Path expected) {
+        return database.equals(expected) && isCurrent();
+    }
+
     synchronized boolean isCurrent() {
         if (lost) return false;
         try {
