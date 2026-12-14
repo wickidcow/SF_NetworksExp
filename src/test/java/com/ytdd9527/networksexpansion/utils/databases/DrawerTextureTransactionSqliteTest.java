@@ -32,7 +32,7 @@ class DrawerTextureTransactionSqliteTest {
             sql.execute(DataTables.ENVIRONMENT_CREATION);
             sql.execute("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID, ItemID)");
             sql.execute("CREATE INDEX idx_networks_container_location ON Container(IsPlaced, LastLocation)");
-            sql.execute("INSERT INTO Container VALUES (1,'owner-a',1,1,'placed'), (2,'owner-b',1,0,'offline')");
+            sql.execute("INSERT INTO Container VALUES (1,'11111111-1111-1111-1111-111111111111',1,1,'abcdef01-2345-6789-abcd-ef0123456789;1;2;3'), (2,'22222222-2222-2222-2222-222222222222',1,0,'offline')");
             sql.execute("INSERT INTO ItemStored VALUES (1,10,2147483647), (2,10,19), (2,11,7)");
             sql.execute("INSERT INTO Environment VALUES ('NEXT_ITEM_ID',12)");
             try (var insert = connection.prepareStatement("INSERT INTO ItemStack VALUES (?,?)")) {
@@ -175,7 +175,7 @@ class DrawerTextureTransactionSqliteTest {
                 c.rollback();
             }
             for (String mutation : List.of(
-                "UPDATE Container SET PlayerUUID='owner-c' WHERE ContainerID='2'",
+                "UPDATE Container SET PlayerUUID='33333333-3333-3333-3333-333333333333' WHERE ContainerID='2'",
                 "UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'",
                 "UPDATE ItemStack SET Item='Y2hhbmdlZA==' WHERE ItemID='11'",
                 "UPDATE Environment SET VarValue='13' WHERE VarName='NEXT_ITEM_ID'")) {

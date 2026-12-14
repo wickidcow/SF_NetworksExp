@@ -5,7 +5,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 
 /** Read complete persisted identities before publishing a drawer cache. */
 final class DrawerStartupSnapshot {
@@ -71,12 +70,8 @@ final class DrawerStartupSnapshot {
                 }
                 int actualId = canonicalId(rows.getString(1));
                 String owner = rows.getString(2);
-                try {
-                    if (owner == null || !UUID.fromString(owner).toString().equalsIgnoreCase(owner)) {
-                        throw new IllegalArgumentException("Noncanonical UUID");
-                    }
-                } catch (IllegalArgumentException failure) {
-                    throw new SQLException("Invalid Networks drawer owner: " + id, failure);
+                if (!DrawerHeaderIdentity.canonicalOwner(owner)) {
+                    throw new SQLException("Invalid Networks drawer owner: " + id);
                 }
                 int tier = canonicalId(rows.getString(3));
                 int placed = canonicalId(rows.getString(4));

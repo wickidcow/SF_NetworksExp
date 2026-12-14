@@ -29,7 +29,7 @@ class DrawerRealLedgerGuardTest {
                 sql.execute(DataTables.ENVIRONMENT_CREATION);
                 sql.execute("CREATE UNIQUE INDEX " + DataTables.ITEM_STORED_UNIQUE_INDEX + " ON ItemStored (ContainerID, ItemID)");
                 sql.execute("CREATE INDEX " + DataTables.CONTAINER_LOCATION_INDEX + " ON Container (IsPlaced, LastLocation)");
-                sql.execute("INSERT INTO Container VALUES ('1','owner',1,0,'location')");
+                sql.execute("INSERT INTO Container VALUES ('1','11111111-1111-1111-1111-111111111111',1,0,'abcdef01-2345-6789-abcd-ef0123456789;1;2;3')");
             }
             connection.setAutoCommit(false);
             Path amounts = DrawerRecoveryJournal.pathFor(directory);

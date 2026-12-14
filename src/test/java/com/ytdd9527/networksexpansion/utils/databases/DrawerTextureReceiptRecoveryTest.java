@@ -50,7 +50,7 @@ class DrawerTextureReceiptRecoveryTest {
             sql.execute(DataTables.ENVIRONMENT_CREATION);
             sql.execute("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID, ItemID)");
             sql.execute("CREATE INDEX idx_networks_container_location ON Container(IsPlaced, LastLocation)");
-            sql.execute("INSERT INTO Container VALUES (1,'owner-a',1,1,'placed'), (2,'owner-b',1,0,'offline')");
+            sql.execute("INSERT INTO Container VALUES (1,'11111111-1111-1111-1111-111111111111',1,1,'abcdef01-2345-6789-abcd-ef0123456789;1;2;3'), (2,'22222222-2222-2222-2222-222222222222',1,0,'offline')");
             sql.execute("INSERT INTO ItemStored VALUES (1,10,2147483647), (2,10,19), (2,11,7)");
             sql.execute("INSERT INTO Environment VALUES ('NEXT_ITEM_ID',12)");
             try (var insert = c.prepareStatement("INSERT INTO ItemStack VALUES (?,?)")) {

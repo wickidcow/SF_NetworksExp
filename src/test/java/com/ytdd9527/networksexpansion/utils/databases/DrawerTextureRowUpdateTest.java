@@ -34,7 +34,7 @@ class DrawerTextureRowUpdateTest {
             sql.execute(DataTables.ENVIRONMENT_CREATION);
             sql.execute("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID, ItemID)");
             sql.execute("CREATE INDEX idx_networks_container_location ON Container(IsPlaced, LastLocation)");
-            sql.execute("INSERT INTO Container VALUES (1,'owner-a',1,1,'placed'), (2,'owner-b',1,0,'offline')");
+            sql.execute("INSERT INTO Container VALUES (1,'11111111-1111-1111-1111-111111111111',1,1,'abcdef01-2345-6789-abcd-ef0123456789;1;2;3'), (2,'22222222-2222-2222-2222-222222222222',1,0,'offline')");
             sql.execute("INSERT INTO ItemStack VALUES (10,'old-a'), (11,'old-b'), (12,'foreign')");
             sql.execute("INSERT INTO ItemStored VALUES (1,10,2147483647), (2,10,19), (2,11,0), (1,12,7)");
             sql.execute("INSERT INTO Environment VALUES ('NEXT_ITEM_ID',13)");
@@ -272,7 +272,7 @@ class DrawerTextureRowUpdateTest {
             }
             connection.rollback();
             connection.setAutoCommit(true);
-            sql.execute("UPDATE Container SET LastLocation='placed' WHERE ContainerID='1'");
+            sql.execute("UPDATE Container SET LastLocation='abcdef01-2345-6789-abcd-ef0123456789;1;2;3' WHERE ContainerID='1'");
             sql.execute("UPDATE Environment SET VarValue=zeroblob(1048576)");
             DrawerTextureAdmission.requireLedgerBudget(connection);
             sql.execute("UPDATE Environment SET VarValue=zeroblob(1048577)");
@@ -301,7 +301,7 @@ class DrawerTextureRowUpdateTest {
             sql.execute("DELETE FROM Environment WHERE VarName='extra'");
             sql.execute("DELETE FROM ItemStored WHERE CAST(ItemID AS INTEGER)>=100");
             sql.execute("WITH RECURSIVE x(i) AS (VALUES(100) UNION ALL SELECT i+1 FROM x WHERE i<132)"
-                + " INSERT INTO Container SELECT CAST(i AS TEXT), 'owner', 1, 0, zeroblob(1048576) FROM x");
+                + " INSERT INTO Container SELECT CAST(i AS TEXT), '11111111-1111-1111-1111-111111111111', 1, 0, zeroblob(1048576) FROM x");
             assertThrows(SQLException.class, () -> DrawerTextureAdmission.requireLedgerBudget(connection));
             try (var count = sql.executeQuery("SELECT count(*) FROM Container")) {
                 assertTrue(count.next());
@@ -564,7 +564,7 @@ class DrawerTextureRowUpdateTest {
             "INSERT INTO ItemStack VALUES ('10x','other')",
             "INSERT INTO ItemStack VALUES ('2147483648','other')",
             "INSERT INTO ItemStack VALUES (CAST('10' AS BLOB),'other')",
-            "INSERT INTO Container VALUES ('01','owner-c',1,0,'offline')",
+            "INSERT INTO Container VALUES ('01','33333333-3333-3333-3333-333333333333',1,0,'offline')",
             "UPDATE ItemStored SET ItemID='010' WHERE ContainerID='1' AND ItemID='10'",
             "UPDATE ItemStored SET Amount='0001' WHERE ContainerID='1' AND ItemID='10'",
             "UPDATE ItemStored SET Amount='2147483648' WHERE ContainerID='1' AND ItemID='10'",

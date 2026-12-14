@@ -32,11 +32,26 @@ final class DrawerTextureAdmission {
             + " OR typeof(Item) <> 'text' OR length(Item) = 0 OR instr(Item, char(0)) > 0 LIMIT 1", "item template");
         requireNoRow(connection, "SELECT 1 FROM main.Container WHERE " + invalidInt("ContainerID")
             + " LIMIT 1", "container identity");
-        // SQLite casts REAL to decimal text before BLOB conversion; distinct
-        // floating-point values can therefore share the legacy receipt digest.
-        // These fields are historically integral. Never repair ambiguous rows.
-        requireNoRow(connection, "SELECT 1 FROM main.Container WHERE typeof(SizeType) = 'real'"
-            + " OR typeof(IsPlaced) = 'real' LIMIT 1", "non-exact real-valued container ledger");
+        // Match the SQL types and domains required by ordinary header hydration.
+        // REAL is rejected too (SQLite's decimal conversion is lossy).
+        int tierCount = com.balugaq.netex.api.enums.StorageUnitType.values().length;
+        requireNoRow(connection, "SELECT 1 FROM main.Container WHERE typeof(PlayerUUID) <> 'text'"
+            + " OR typeof(LastLocation) <> 'text' OR typeof(SizeType) <> 'integer'"
+            + " OR SizeType NOT BETWEEN 0 AND " + (tierCount - 1)
+            + " OR typeof(IsPlaced) <> 'integer' OR IsPlaced NOT IN (0,1) LIMIT 1", "invalid container header domain");
+        requireNoRow(connection, "SELECT 1 FROM main.Container WHERE IsPlaced = 1"
+            + " GROUP BY LastLocation COLLATE BINARY HAVING count(*) > 1 LIMIT 1", "ambiguous placed container location");
+        // One bounded cursor, not one query per drawer. This is syntax-only:
+        // actual world availability belongs to the primary-thread runtime.
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery(
+            "SELECT PlayerUUID, IsPlaced, LastLocation FROM main.Container")) {
+            while (rows.next()) {
+                if (!DrawerHeaderIdentity.canonicalOwner(rows.getString(1))
+                    || (rows.getInt(2) == 1 && !DrawerHeaderIdentity.canonicalPlacedLocation(rows.getString(3)))) {
+                    throw new SQLException("Drawer texture admission deferred: invalid owner or placed location");
+                }
+            }
+        }
         requireNoRow(connection, "SELECT 1 FROM main.ItemStored WHERE " + invalidInt("ContainerID")
             + " OR " + invalidInt("ItemID") + " OR " + invalidInt("Amount") + " LIMIT 1", "stock identity or amount");
         requireNoRow(connection, "SELECT 1 FROM main.ItemStored s WHERE NOT EXISTS "

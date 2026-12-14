@@ -36,7 +36,7 @@ class DrawerTextureSnapshotGenerationTest {
             statement.execute(DataTables.ENVIRONMENT_CREATION);
             statement.execute("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID, ItemID)");
             statement.execute("CREATE INDEX idx_networks_container_location ON Container(IsPlaced, LastLocation)");
-            statement.execute("INSERT INTO Container VALUES (1,'owner-a',1,1,'placed')");
+            statement.execute("INSERT INTO Container VALUES (1,'11111111-1111-1111-1111-111111111111',1,1,'abcdef01-2345-6789-abcd-ef0123456789;1;2;3')");
             statement.execute("INSERT INTO ItemStored VALUES (1,10,19)");
             statement.execute("INSERT INTO Environment VALUES ('NEXT_ITEM_ID',11)");
             statement.execute("INSERT INTO ItemStack VALUES (10,'b2xkLXRlbXBsYXRl')");
