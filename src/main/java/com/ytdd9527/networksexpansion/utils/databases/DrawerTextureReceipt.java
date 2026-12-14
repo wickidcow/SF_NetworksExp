@@ -115,6 +115,25 @@ final class DrawerTextureReceipt {
     private static byte[] verifiedInterruptedPayload(Connection connection, Path database, Path journal,
             Path amountJournal, Path templateJournal, String authorization, boolean activePresent,
             DrawerTextureRowUpdate.ReceiptState expected) throws SQLException, IOException {
+        Receipt receipt = inspectableInterruptedReceipt(connection, database, journal, amountJournal,
+            templateJournal, authorization, activePresent);
+        if (classify(connection, receipt) != expected) {
+            throw new SQLException("Interrupted drawer receipt does not prove " + expected);
+        }
+        return encode(receipt);
+    }
+
+    /** Classify the temporary receipt without selecting or performing any archive action. */
+    static DrawerTextureRowUpdate.ReceiptState inspectInterrupted(Connection connection, Path database,
+            Path journal, Path amountJournal, Path templateJournal, String authorization, boolean activePresent)
+            throws SQLException, IOException {
+        return classify(connection, inspectableInterruptedReceipt(connection, database, journal, amountJournal,
+            templateJournal, authorization, activePresent));
+    }
+
+    private static Receipt inspectableInterruptedReceipt(Connection connection, Path database, Path journal,
+            Path amountJournal, Path templateJournal, String authorization, boolean activePresent)
+            throws SQLException, IOException {
         Path target = receiptPath(journal);
         if (!activePresent && !Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Active drawer texture receipt still present");
@@ -129,10 +148,7 @@ final class DrawerTextureReceipt {
             || !receipt.authorization().equals(authorization)) {
             throw new IOException("Interrupted drawer receipt database or authorization differs");
         }
-        if (classify(connection, receipt) != expected) {
-            throw new SQLException("Interrupted drawer receipt does not prove " + expected);
-        }
-        return encode(receipt);
+        return receipt;
     }
 
     private static Receipt inspectableReceipt(Connection connection, Path database, Path journal,

@@ -36,6 +36,14 @@ final class DrawerTextureMaintenanceRun {
             began = true;
             Path db = database.toAbsolutePath().normalize();
             var binding = DrawerDatabasePath.capture(db);
+            if (!grant.supportsRetirementAcknowledgement() || grant.isRetirementAcknowledged()
+                    || !grant.authorized()) {
+                throw new IOException("Drawer startup requires a current unretired grant");
+            }
+            DrawerTextureReceiptRecovery.recoverForStartup(factory, lease,
+                () -> !Thread.currentThread().isInterrupted() && grant.authorized()
+                    && lifecycle.state() == DrawerDoctorLifecycle.State.MAINTENANCE_RUNNING
+                    && binding.isCurrent(db), db, grant.authorization());
             execute(factory, lease, db, grant, schedule,
                 () -> lifecycle.state() == DrawerDoctorLifecycle.State.MAINTENANCE_RUNNING);
             return DrawerTextureHydrationHandoff.afterRetirement(lifecycle, lease, db, binding,

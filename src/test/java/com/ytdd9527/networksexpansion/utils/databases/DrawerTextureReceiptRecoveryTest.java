@@ -438,6 +438,85 @@ class DrawerTextureReceiptRecoveryTest {
         }
     }
 
+    @Test void startupDispatchRecoversEachExactInterruptedStateWithoutReplayingStock() throws Exception {
+        for (String state : List.of("active-before", "active-after", "temporary-before",
+                "linked-before", "marker-after", "dual-after", "pre-archive-after")) {
+            boolean committed = state.endsWith("after");
+            Path db = seed("startup-" + state, committed);
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            if (state.equals("temporary-before")) Files.move(receipt(db), marker(db));
+            if (state.equals("linked-before")) Files.createLink(marker(db), receipt(db));
+            if (state.equals("marker-after")) {
+                Files.move(receipt(db), marker(db));
+                Files.createLink(interruptedArchive(db, evidence), marker(db));
+            }
+            if (state.equals("dual-after") || state.equals("pre-archive-after")) {
+                Files.write(marker(db), evidence);
+                if (state.equals("dual-after")) Files.createLink(interruptedArchive(db, evidence), marker(db));
+            }
+            List<String> amounts = stock(db), items = templates(db);
+            AtomicInteger opens = new AtomicInteger();
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                var archive = DrawerTextureReceiptRecovery.recoverForStartup(() -> {
+                    opens.incrementAndGet(); return open(db);
+                }, lease, () -> true, db, AUTHORIZATION);
+                assertEquals(3, opens.get(), state);
+                assertNotNull(archive);
+                assertArrayEquals(evidence, Files.readAllBytes(archive), state);
+                assertEquals(amounts, stock(db), state);
+                assertEquals(items, templates(db), state);
+                assertTrue(lease.owns(db.getParent()));
+                assertDoesNotThrow(() -> DrawerTextureStartupGuard.requireClear(db.getParent()));
+                assertNull(DrawerTextureReceiptRecovery.recoverForStartup(() -> {
+                    fail("Clear startup must not open a recovery connection"); return open(db);
+                }, lease, () -> true, db, AUTHORIZATION));
+            }
+        }
+    }
+
+    @Test void startupDispatchRefusesForeignMixedOrMissingArchiveWithoutFallback() throws Exception {
+        for (String state : List.of("foreign", "mixed", "missing-archive", "changed-stock", "different-marker")) {
+            Path db = seed("startup-refusal-" + state, state.equals("missing-archive"));
+            byte[] evidence = Files.readAllBytes(receipt(db));
+            if (state.equals("missing-archive")) Files.move(receipt(db), marker(db));
+            if (state.equals("different-marker")) Files.writeString(marker(db), "different");
+            if (state.equals("mixed")) {
+                try (var c = open(db); var update = c.prepareStatement("UPDATE ItemStack SET Item=? WHERE ItemID='10'")) {
+                    update.setString(1, CHANGES.getFirst().after()); update.executeUpdate();
+                }
+            }
+            if (state.equals("changed-stock")) {
+                try (var c = open(db); var sql = c.createStatement()) {
+                    sql.executeUpdate("UPDATE ItemStored SET Amount='18' WHERE ContainerID='2' AND ItemID='10'");
+                }
+            }
+            List<String> amounts = stock(db), items = templates(db);
+            String auth = state.equals("foreign") ? "b".repeat(64) : AUTHORIZATION;
+            try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+                assertThrows(Exception.class, () -> DrawerTextureReceiptRecovery.recoverForStartup(
+                    () -> open(db), lease, () -> true, db, auth), state);
+                assertArrayEquals(evidence, Files.readAllBytes(state.equals("missing-archive") ? marker(db) : receipt(db)));
+                if (state.equals("different-marker")) assertEquals("different", Files.readString(marker(db)));
+                assertEquals(amounts, stock(db), state);
+                assertEquals(items, templates(db), state);
+                assertTrue(Files.notExists(interruptedArchive(db, evidence)), state);
+                assertTrue(lease.owns(db.getParent()));
+            }
+        }
+    }
+
+    @Test void startupDispatchRejectsRevokedGrantBeforeOpeningSql() throws Exception {
+        Path db = seed("startup-revoked", false);
+        byte[] evidence = Files.readAllBytes(receipt(db));
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertThrows(IOException.class, () -> DrawerTextureReceiptRecovery.recoverForStartup(() -> {
+                fail("Revoked startup must not open recovery SQL"); return open(db);
+            }, lease, () -> false, db, AUTHORIZATION));
+            assertArrayEquals(evidence, Files.readAllBytes(receipt(db)));
+            assertTrue(lease.owns(db.getParent()));
+        }
+    }
+
     @Test void absentAuthorizationOrWrongLeaseRefusesBeforeConnectionOpen() throws Exception {
         Path db = seed("authorization", false);
         Path other = Files.createDirectory(directory.resolve("other"));

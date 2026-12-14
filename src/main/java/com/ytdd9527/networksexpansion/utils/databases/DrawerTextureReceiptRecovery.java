@@ -43,6 +43,79 @@ final class DrawerTextureReceiptRecovery {
         return resolveBound(factory, db, authorization, expected, owned, null, Interruption.NONE);
     }
 
+    /**
+     * Resume an explicitly authorized startup pass. First classify exactly one
+     * retained receipt on a query-only connection; then select the existing
+     * recovery protocol. Never infer authorization from a receipt, replay a
+     * previous write, or try another protocol after a failure.
+     *
+     * Return null only if both startup blockers are proven absent. The caller
+     * keeps the same lease, and must freshly review the entire ledger afterward.
+     */
+    static Path recoverForStartup(DrawerTextureTransaction.ConnectionFactory factory, DrawerDatabaseLease lease,
+            BooleanSupplier authorized, Path database, String authorization) throws SQLException, IOException {
+        Objects.requireNonNull(factory);
+        Objects.requireNonNull(lease);
+        Objects.requireNonNull(authorized);
+        if (authorization == null || !authorization.matches("[0-9a-f]{64}")) {
+            throw new IOException("Invalid drawer startup recovery authorization");
+        }
+        Path db = database.toAbsolutePath().normalize();
+        var binding = DrawerDatabasePath.capture(db);
+        BooleanSupplier owned = () -> authorized.getAsBoolean() && lease.owns(db.getParent())
+            && binding.isCurrent();
+        requireOwner(owned);
+        Path active = db.resolveSibling(DrawerTextureReceipt.FILE_NAME);
+        Path temp = active.resolveSibling(active.getFileName() + ".tmp");
+        boolean activePresent = !Files.notExists(active, LinkOption.NOFOLLOW_LINKS);
+        boolean temporaryPresent = !Files.notExists(temp, LinkOption.NOFOLLOW_LINKS);
+        if (!activePresent && !temporaryPresent) {
+            DrawerTextureStartupGuard.requireClear(db.getParent());
+            requireOwner(owned);
+            return null;
+        }
+        Path evidencePath = temporaryPresent ? temp : active;
+        byte[] evidence = read(evidencePath);
+        DrawerTextureRowUpdate.ReceiptState state;
+        requireOwner(owned);
+        try (Connection connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
+            try (var sql = connection.createStatement()) {
+                sql.execute("PRAGMA query_only = ON");
+                try (var result = sql.executeQuery("PRAGMA query_only")) {
+                    if (!result.next() || result.getInt(1) != 1) {
+                        throw new SQLException("Drawer recovery classification is not query-only");
+                    }
+                }
+            }
+            connection.setAutoCommit(false);
+            Path amounts = DrawerRecoveryJournal.pathFor(db.getParent());
+            Path templates = DrawerTemplateJournal.pathFor(db.getParent());
+            state = temporaryPresent
+                ? DrawerTextureReceipt.inspectInterrupted(connection, db, active, amounts, templates,
+                    authorization, activePresent)
+                : DrawerTextureReceipt.inspect(connection, db, active, amounts, templates, authorization);
+            requireEvidence(evidencePath, evidence);
+            requireOwner(owned);
+            connection.rollback();
+        }
+        if (state != DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE
+                && state != DrawerTextureRowUpdate.ReceiptState.ALL_AFTER) {
+            throw new SQLException("Drawer startup recovery has mixed or changed ledger evidence");
+        }
+        requireOwner(owned);
+        if (activePresent != !Files.notExists(active, LinkOption.NOFOLLOW_LINKS)
+                || temporaryPresent != !Files.notExists(temp, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Drawer recovery receipt topology changed during classification");
+        }
+        Interruption interruption = !temporaryPresent ? Interruption.NONE
+            : state == DrawerTextureRowUpdate.ReceiptState.ALL_BEFORE ? Interruption.BEFORE_PUBLICATION
+            : activePresent ? Interruption.BEFORE_ARCHIVE : Interruption.MARKER_ONLY;
+        Path archive = resolveBound(factory, db, authorization, state, owned, null, interruption, evidence);
+        DrawerTextureStartupGuard.requireClear(db.getParent());
+        requireOwner(owned);
+        return archive;
+    }
+
     /** The live same-grant path can resolve only the exact reviewed committed batch. */
     static Path resolveCommitted(DrawerTextureTransaction.ConnectionFactory factory,
             DrawerTextureCandidateReview.Reviewed reviewed) throws SQLException, IOException {
@@ -107,6 +180,13 @@ final class DrawerTextureReceiptRecovery {
     private static Path resolveBound(DrawerTextureTransaction.ConnectionFactory factory, Path db,
             String authorization, DrawerTextureRowUpdate.ReceiptState expected, BooleanSupplier owned,
             List<DrawerTextureRowUpdate.Change> committedBatch, Interruption interrupted) throws SQLException, IOException {
+        return resolveBound(factory, db, authorization, expected, owned, committedBatch, interrupted, null);
+    }
+
+    private static Path resolveBound(DrawerTextureTransaction.ConnectionFactory factory, Path db,
+            String authorization, DrawerTextureRowUpdate.ReceiptState expected, BooleanSupplier owned,
+            List<DrawerTextureRowUpdate.Change> committedBatch, Interruption interrupted,
+            byte[] classifiedEvidence) throws SQLException, IOException {
         Path active = db.resolveSibling(DrawerTextureReceipt.FILE_NAME);
         Path receipt = interrupted != Interruption.NONE ? active.resolveSibling(active.getFileName() + ".tmp") : active;
         if (interrupted == Interruption.MARKER_ONLY && !Files.notExists(active, LinkOption.NOFOLLOW_LINKS)) {
@@ -114,6 +194,9 @@ final class DrawerTextureReceiptRecovery {
         }
         requireOwner(owned);
         byte[] evidence = read(receipt);
+        if (classifiedEvidence != null && !MessageDigest.isEqual(classifiedEvidence, evidence)) {
+            throw new IOException("Drawer receipt changed after startup classification");
+        }
         // First classify the exact original evidence before checkpointing any
         // database. A mixed, foreign or corrupt receipt must remain active.
         try (Connection connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, owned)) {
