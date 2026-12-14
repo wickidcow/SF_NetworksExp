@@ -103,6 +103,7 @@ public final class DrawerMaintenanceCoordinator {
             // Refuse unsupported directory durability before registering an owner
             // that could cause core to persist a new pending checkpoint.
             DrawerTextureReceiptFiles.forceDirectory(directory);
+            DataSource.prepareTemplateCodec();
             // Protection-only events must be installed before publishing any
             // sterile definition. They stay active until the plugin shuts down.
             Bukkit.getPluginManager().registerEvents(new DrawerMaintenanceProtection(), owner);
