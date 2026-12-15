@@ -9,7 +9,7 @@ public final class DrawerSqlReceiptCrashProbe {
     private DrawerSqlReceiptCrashProbe() { }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 3) throw new IllegalArgumentException("Expected disposable test database, ledger, commit");
+        if (args.length != 4) throw new IllegalArgumentException("Expected disposable test database, ledger, operation, commit");
         Path db = Path.of(args[0]);
         if (!"CargoStorageUnits.db".equals(db.getFileName().toString())) throw new IllegalArgumentException("Unexpected fixture database");
         var c = DriverManager.getConnection("jdbc:sqlite:" + db);
@@ -18,10 +18,16 @@ public final class DrawerSqlReceiptCrashProbe {
             s.execute("PRAGMA foreign_keys=ON");
         }
         c.setAutoCommit(false);
-        DrawerSqlReceiptStore.append(c, db, DrawerRecoveryJournal.pathFor(db.getParent()),
-            DrawerTemplateJournal.pathFor(db.getParent()), "a".repeat(64), args[1],
-            List.of(new DrawerTextureRowUpdate.Change("10", "b2xk\r\nLWE=", "bmV3LWE=")), () -> true);
-        if (Boolean.parseBoolean(args[2])) c.commit();
+        var amounts = DrawerRecoveryJournal.pathFor(db.getParent());
+        var templates = DrawerTemplateJournal.pathFor(db.getParent());
+        switch (args[2]) {
+            case "batch" -> DrawerSqlReceiptStore.append(c, db, amounts, templates, "a".repeat(64), args[1],
+                List.of(new DrawerTextureRowUpdate.Change("10", "b2xk\r\nLWE=", "bmV3LWE=")), () -> true);
+            case "owner" -> DrawerSqlReceiptStore.markOwnerVerified(c, db, amounts, templates,
+                "a".repeat(64), args[1], () -> true);
+            default -> throw new IllegalArgumentException("Unexpected crash phase");
+        }
+        if (Boolean.parseBoolean(args[3])) c.commit();
         Runtime.getRuntime().halt(73);
     }
 }

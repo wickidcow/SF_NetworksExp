@@ -224,14 +224,43 @@ class DrawerSqlReceiptStoreTest {
     @Test void abruptNativeProcessExitBeforeAndAfterCommitPreservesBothSides() throws Exception {
         Path db = seed();
         var pass = start(db);
-        runCrash(db, pass.finalLedger(), false);
+        runCrash(db, pass.finalLedger(), "batch", false);
         assertEquals(pass, verify(db));
         assertEquals(FIRST.before(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
-        runCrash(db, pass.finalLedger(), true);
+        runCrash(db, pass.finalLedger(), "batch", true);
         var committed = verify(db);
         assertEquals(List.of(FIRST), committed.changes());
         assertFalse(committed.ownerVerified());
         assertEquals(FIRST.after(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+        assertEquals("2147483673", query(db, "SELECT sum(CAST(Amount AS INTEGER)) FROM ItemStored"));
+    }
+
+    @Test void abruptExitAroundOwnerCommitRecoversBothBatchesBeforeCoreRetirement() throws Exception {
+        Path db = seed();
+        var first = append(db, start(db).finalLedger(), FIRST);
+        var pending = append(db, first.finalLedger(), SECOND);
+        runCrash(db, pending.finalLedger(), "owner", false);
+        assertEquals(pending, verify(db));
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            assertThrows(SQLException.class, () -> ordinary(db, lease));
+        }
+
+        // Halt immediately after COMMIT, before the worker can checkpoint or notify core.
+        runCrash(db, pending.finalLedger(), "owner", true);
+        var committed = verify(db);
+        assertTrue(committed.ownerVerified());
+        assertEquals(pending.finalLedger(), committed.finalLedger());
+        assertEquals(List.of(FIRST, SECOND), committed.changes());
+        assertEquals(2, committed.receiptCount());
+        try (var lease = DrawerDatabaseLease.acquire(db.getParent())) {
+            var resumed = DrawerSqlMaintenance.open(() -> DriverManager.getConnection("jdbc:sqlite:" + db),
+                db, AUTH, () -> lease.owns(db.getParent()));
+            assertEquals(committed, resumed.pass());
+            assertEquals(committed, verify(db));
+            ordinary(db, lease);
+        }
+        assertEquals(FIRST.after(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='10'"));
+        assertEquals(SECOND.after(), query(db, "SELECT Item FROM ItemStack WHERE ItemID='11'"));
         assertEquals("2147483673", query(db, "SELECT sum(CAST(Amount AS INTEGER)) FROM ItemStored"));
     }
 
@@ -374,7 +403,7 @@ class DrawerSqlReceiptStoreTest {
         }
     }
 
-    private void runCrash(Path db, String ledger, boolean commit) throws Exception {
+    private void runCrash(Path db, String ledger, String operation, boolean commit) throws Exception {
         // Use the actual test JVM's resolved driver and classes rather than the Gradle worker bootstrap classpath.
         var paths = new java.util.LinkedHashSet<String>();
         for (Class<?> type : List.of(DrawerSqlReceiptCrashProbe.class, DrawerSqlReceiptStore.class,
@@ -384,9 +413,9 @@ class DrawerSqlReceiptStoreTest {
         }
         String javaExecutable = Path.of(System.getProperty("java.home"), "bin",
             System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java").toString();
-        Path log = directory.resolve("child-" + commit + ".log");
+        Path log = directory.resolve("child-" + operation + "-" + commit + ".log");
         Process child = new ProcessBuilder(javaExecutable, "-cp", String.join(java.io.File.pathSeparator, paths),
-            DrawerSqlReceiptCrashProbe.class.getName(), db.toString(), ledger, Boolean.toString(commit))
+            DrawerSqlReceiptCrashProbe.class.getName(), db.toString(), ledger, operation, Boolean.toString(commit))
             .redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             assertTrue(child.waitFor(30, TimeUnit.SECONDS), "Native crash child timed out");
