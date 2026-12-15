@@ -307,7 +307,9 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         DataSource owned = dataSource;
         if (owned != null) owned.retireDrawerGameplayAdmission();
         LegacyDoctorBridge.unregister(this);
-        NetworkObject.stopSharedTicker();
+        if (configManager != null) {
+            NetworkObject.stopSharedTicker();
+        }
 
         if (autoSaveThread != null) {
             autoSaveThread.cancel();
@@ -337,9 +339,9 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             }
         }
 
-        long timeoutMillis = Math.max(1000L, getConfig().getLong("database.shutdown-timeout-seconds", 15L) * 1000L);
         boolean databaseWorkerStopped = true;
         if (queryQueue != null) {
+            long timeoutMillis = Math.max(1000L, getConfig().getLong("database.shutdown-timeout-seconds", 15L) * 1000L);
             int pending = queryQueue.getTaskAmount();
             if (pending > 0) {
                 getLogger().info("Waiting for " + pending + " Networks database task(s) to finish.");
@@ -374,14 +376,19 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         }
         SupportedPluginManager.shutdown();
         DataStorage.clearRuntimeCache();
-        NetworkStorage.clear();
-        NetworkController.getNetworks().clear();
-        NetworkController.getRecords().clear();
-        NetworkController.getRecordFlow().clear();
-        NetworkController.getCrayons().clear();
-        NetworkController.resetRuntimeSafety();
-        AbstractNetworkPusher.resetRuntimeState();
-        NetworkTransferUtils.resetRuntimeSafety();
+        // Compatibility and drawer admission can fail before loadLanguage creates the config.
+        // Both NetworkRoot and the pusher's SoftCellBannable read static thresholds from it.
+        // Keep cleanup for partially started runtimes that got as far as configuration.
+        if (configManager != null) {
+            NetworkStorage.clear();
+            NetworkController.getNetworks().clear();
+            NetworkController.getRecords().clear();
+            NetworkController.getRecordFlow().clear();
+            NetworkController.getCrayons().clear();
+            NetworkController.resetRuntimeSafety();
+            AbstractNetworkPusher.resetRuntimeState();
+            NetworkTransferUtils.resetRuntimeSafety();
+        }
 
         if (localizationService != null) {
             getLogger().info(getLocalizationService().getString("messages.shutdown.saved-all-data"));
