@@ -13,7 +13,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 
-/** Optional exact v84 numeric drawer API; neither a receipt nor the startup hint grants authority. */
+/** Optional exact v84 drawer APIs; neither a receipt nor the startup hint grants authority. */
 final class DrawerTextureCoreBridge {
     private static final String GRANT_CLASS =
         "io.github.thebusybiscuit.slimefun4.core.services.stability.NetworksDrawerGrant";
@@ -22,7 +22,7 @@ final class DrawerTextureCoreBridge {
     private final Class<?> grantType;
     private final Method pending;
     private final Method startupStatus;
-    private final Method register;
+    private final Registration registration;
     private final Method prepare;
     private final Method classify;
     private final Method disposition;
@@ -54,7 +54,6 @@ final class DrawerTextureCoreBridge {
         Class<?> api = service.getClass();
         pending = exact(api, "isNetworksMaintenancePending", boolean.class, Plugin.class);
         startupStatus = DrawerTextureStartupObservation.bind(api, Plugin.class, grantType.getClassLoader());
-        register = exact(api, "registerNetworksDrawerMaintenance", boolean.class, Plugin.class, Consumer.class);
         prepare = exact(api, "prepareNetworksDrawerTemplate", ItemStack.class, grantType, ItemStack.class);
         Method classification = null;
         boolean advertisedClassification = Arrays.stream(api.getMethods())
@@ -78,6 +77,7 @@ final class DrawerTextureCoreBridge {
             replacement = null;
         }
         classify = classification;
+        registration = Registration.bind(api, grantType, classify != null);
         authorization = exact(grantType, "authorization", String.class);
         complete = exact(grantType, "complete", boolean.class);
         close = exact(grantType, "close", void.class);
@@ -119,6 +119,7 @@ final class DrawerTextureCoreBridge {
             method.getName().equals("isNetworksMaintenancePending")
                 || method.getName().equals("getNetworksMaintenanceStatus")
                 || method.getName().equals("registerNetworksDrawerMaintenance")
+                || method.getName().equals("registerNetworksItemUpdateMaintenance")
                 || method.getName().equals("prepareNetworksDrawerTemplate")
                 || method.getName().equals("classifyNetworksDrawerTemplate"));
         if (grantType == null) {
@@ -203,6 +204,29 @@ final class DrawerTextureCoreBridge {
         }
     }
 
+    /** Bind once. A failed or rejected registration must never retry via the numeric-only API. */
+    record Registration(Method register, Method itemUpdate) {
+        static Registration bind(Class<?> api, Class<?> grantType, boolean classified) throws NoSuchMethodException {
+            boolean updated = Arrays.stream(api.getMethods())
+                .anyMatch(method -> method.getName().equals("registerNetworksItemUpdateMaintenance"));
+            if (!updated) {
+                return new Registration(exact(api, "registerNetworksDrawerMaintenance",
+                    boolean.class, Plugin.class, Consumer.class), null);
+            }
+            if (!classified) throw new NoSuchMethodException("Drawer item updates require exact classification");
+            return new Registration(exact(api, "registerNetworksItemUpdateMaintenance",
+                boolean.class, Plugin.class, Consumer.class), exact(grantType, "isItemUpdate", boolean.class));
+        }
+
+        boolean register(Object service, Plugin owner, Consumer<Object> receiver) {
+            return (Boolean) invoke(register, service, owner, receiver);
+        }
+
+        boolean isItemUpdate(Object raw) {
+            return itemUpdate != null && (Boolean) invoke(itemUpdate, raw);
+        }
+    }
+
     boolean register(Consumer<Grant> callback) {
         requirePrimary();
         Objects.requireNonNull(callback);
@@ -225,18 +249,20 @@ final class DrawerTextureCoreBridge {
                 throw failure;
             }
         };
-        return (Boolean) invoke(register, service, owner, receiver);
+        return registration.register(service, owner, receiver);
     }
 
     final class Grant implements AutoCloseable {
         private final Object raw;
         private final BooleanSupplier supplier;
         private final String id;
+        private final boolean itemUpdate;
         private final DrawerTextureProgress progress = new DrawerTextureProgress();
 
         private Grant(Object raw) {
             this.raw = raw;
             supplier = (BooleanSupplier) raw;
+            itemUpdate = registration.isItemUpdate(raw);
             id = (String) invoke(authorization, raw);
             if (id == null || !id.matches("[0-9a-f]{64}")) {
                 throw new IllegalStateException("Invalid numeric drawer receipt identifier");
@@ -245,6 +271,7 @@ final class DrawerTextureCoreBridge {
 
         BooleanSupplier supplier() { return supplier; }
         String authorization() { return id; }
+        boolean isItemUpdate() { return itemUpdate; }
         boolean authorized() { return supplier.getAsBoolean(); }
         boolean supportsRetirementAcknowledgement() { return retirementAcknowledged != null; }
 
@@ -259,6 +286,7 @@ final class DrawerTextureCoreBridge {
         /** Detached template only; never pass an inventory slot or alter the historical original. */
         ItemStack prepare(ItemStack before) {
             requirePrimary();
+            if (itemUpdate) throw new IllegalStateException("Drawer item updates require classification");
             if (!authorized()) throw new IllegalStateException("Numeric drawer grant expired");
             byte[] original = before.serializeAsBytes();
             ItemStack input = before.clone();

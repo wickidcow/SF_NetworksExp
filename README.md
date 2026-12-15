@@ -57,6 +57,19 @@ Back up the complete server before replacing an established Networks build. Test
 
 Do **not** use `/reload` when changing Slimefun or Networks JARs.
 
+### 🧰 Update old drawer items
+
+Use this separate pass for **private drawer templates** in an existing `plugins/Networks/CargoStorageUnits.db`. It requires paired Slimefun Legacy and Networks builds with item-update support. Ordinary `sf doctor update auto` skips this database.
+
+1. **Stop the server and back up the whole server.** Keep players out until maintenance and the next restart finish.
+2. In `plugins/Networks/config.yml`, set `database.doctor-maintenance-only` to `true` under `database`. Start the server. Normal Networks gameplay stays off.
+3. At the **local server console**, run `sf doctor update networks`. Check progress with `sf doctor update status`.
+4. Wait for **Networks private drawer item update Doctor verified**. The count is changed templates. `NOT_TARGET` counts excluded templates left untouched. Stop the server, set the option back to `false`, restart normally and check drawer counts and withdrawals before reopening.
+
+**Interrupted?** Keep the same plugin JARs, settings, recovery folder, database files and receipts. Restart in maintenance mode and run `sf doctor update networks resume` at the local console. If verification fails, keep the server closed and preserve the logs and backups. Never delete a checkpoint or start a different pass to clear it.
+
+This pass updates eligible names, lore and the first custom-model number. It preserves stock amounts and private data. Ambiguous drawer matches block the pass. QuickShop stock, portable Quantum Storage and other plugins’ private inventories are outside this command.
+
 ## ❤️ Credits & project lineage
 
 Networks Legacy stands on work from several branches of the Networks family:

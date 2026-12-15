@@ -242,19 +242,25 @@ public final class DrawerMaintenanceCoordinator {
                     factory, lease,
                     current, database, grant.authorization())) {
                 owner.getLogger().warning("Networks resumed an exact before/after drawer receipt "
-                        + "without replaying SQL; new numeric review starts from verified saved rows.");
+                        + "without replaying SQL; new review starts from verified saved rows.");
             }
-            int reviewed = DrawerTextureMaintenanceRun.execute(
+            var result = DrawerTextureMaintenanceRun.execute(
                     factory,
                     lease, database, grant,
                     callback -> Bukkit.getScheduler().runTask(owner, callback),
-                    generation::isMaintenanceCurrent, sqlReceipts);
-            if (completionFence != null) {
+                    generation::isMaintenanceCurrent, sqlReceipts, completionFence);
+            if (completionFence != null && !grant.isItemUpdate()) {
                 completionFence.retire(() -> generation.isMaintenanceCurrent()
                     && !currentWorker.isInterrupted() && grant.isRetirementAcknowledged());
             }
-            owner.getLogger().warning("Networks private drawer numeric Doctor verified " + reviewed
-                    + " template(s). Gameplay remains OFF until a full stopped-server restart.");
+            if (grant.isItemUpdate()) {
+                owner.getLogger().warning("Networks private drawer item update Doctor verified " + result.reviewed()
+                        + " template(s). NOT_TARGET exclusions " + result.notTarget()
+                        + ". Gameplay remains OFF until a full stopped-server restart.");
+            } else {
+                owner.getLogger().warning("Networks private drawer numeric Doctor verified " + result.reviewed()
+                        + " template(s). Gameplay remains OFF until a full stopped-server restart.");
+            }
         } catch (Exception | LinkageError failure) {
             owner.getLogger().log(Level.SEVERE,
                     "Networks private drawer maintenance was NOT verified. "

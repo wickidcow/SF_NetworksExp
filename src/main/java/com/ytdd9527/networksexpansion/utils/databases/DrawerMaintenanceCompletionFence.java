@@ -92,11 +92,11 @@ final class DrawerMaintenanceCompletionFence {
 
     /**
      * Call only after the worker returned from its final independent ledger
-     * readback AND the same core grant acknowledged retirement. The active SQL
-     * authorization has ended; this only retires the addon's startup blocker.
+     * readback. Numeric grants must have acknowledged retirement. Item updates
+     * keep the original core marker armed until this method returns.
      */
-    void retire(BooleanSupplier finalReadbackAndRetirement) throws IOException {
-        BooleanSupplier owned = () -> finalReadbackAndRetirement.getAsBoolean()
+    void retire(BooleanSupplier finalReadbackAndOwnership) throws IOException {
+        BooleanSupplier owned = () -> finalReadbackAndOwnership.getAsBoolean()
             && lease.owns(database.getParent()) && binding.isCurrent();
         requireOwner(owned);
         if (!fileKey.equals(exact(marker, authorization))) {

@@ -80,7 +80,8 @@ stability:
 database:
   # Opt in for the NEXT restart only. The plugin registers read-only Doctor
   # item identities, disables ALL normal Networks gameplay and holds exclusive
-  # private drawer DB ownership until the verified numeric pass ends.
+  # private drawer DB ownership. Paired builds can run the private item
+  # update from the local console with "sf doctor update networks".
   # Turn this off and restart after the pass. Never run on a production copy
   # without a stopped-server backup of all DB/sidecar/Doctor checkpoints.
   doctor-maintenance-only: false

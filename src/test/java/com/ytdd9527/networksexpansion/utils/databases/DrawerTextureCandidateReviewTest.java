@@ -9,6 +9,8 @@ import org.bukkit.inventory.meta.components.CustomModelDataComponent;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -51,6 +53,69 @@ class DrawerTextureCandidateReviewTest {
         }
 
         boolean accepted() { return DrawerTextureCandidateReview.sameExceptFirstModel(before, after); }
+
+        boolean presentationAccepted() { return DrawerTextureCandidateReview.sameExceptPresentation(before, after); }
+
+        void detachedCopy() {
+            when(after.serializeAsBytes()).thenReturn(new byte[]{4, 5, 6});
+            when(restored.serializeAsBytes()).thenReturn(new byte[]{4, 5, 6}).thenReturn(new byte[]{1, 2, 3});
+        }
+    }
+
+    @Test void classifiedTextOnlyIsAcceptedOnlyOnTheScopedPath() {
+        var f = new Fixture();
+        f.detachedCopy();
+        when(f.newModel.getFloats()).thenReturn(List.of(0F, 7F));
+        assertFalse(f.accepted());
+        assertTrue(f.presentationAccepted());
+        verify(f.restored).copyDataFrom(same(f.before), any());
+    }
+
+    @Test void classifiedTextAndFirstModelStillRequireExactRevertedNativeBytes() {
+        var f = new Fixture();
+        f.detachedCopy();
+        assertTrue(f.presentationAccepted());
+        verify(f.restored).copyDataFrom(same(f.before), any());
+        when(f.restored.serializeAsBytes()).thenReturn(new byte[]{4, 5, 6}).thenReturn(new byte[]{1, 2, 9});
+        assertFalse(f.presentationAccepted());
+    }
+
+    @Test void scopedUpdatesRejectOtherModelLanesEvenIfRestoringTheWholeModelWouldHideThem() {
+        var f = new Fixture();
+        f.detachedCopy();
+        when(f.newModel.getFloats()).thenReturn(List.of(2200080F, 8F));
+        assertFalse(f.presentationAccepted());
+        when(f.newModel.getFloats()).thenReturn(List.of(Float.NaN, 7F));
+        assertFalse(f.presentationAccepted());
+        when(f.newModel.getFloats()).thenReturn(List.of(2200080F, 7F));
+        when(f.newModel.getFlags()).thenReturn(List.of(false));
+        assertFalse(f.presentationAccepted());
+        when(f.newModel.getFlags()).thenReturn(List.of(true));
+        when(f.newModel.getStrings()).thenReturn(List.of("private"));
+        assertFalse(f.presentationAccepted());
+        when(f.newModel.getStrings()).thenReturn(List.of("variant"));
+        when(f.newModel.getColors()).thenReturn(List.of(Color.fromRGB(0x654321)));
+        assertFalse(f.presentationAccepted());
+    }
+
+    @Test void scopedUpdatesRejectAliasNoOpCloneDriftAndChangedIdentity() {
+        var f = new Fixture();
+        f.detachedCopy();
+        when(f.after.getType()).thenReturn(Material.GOLD_INGOT);
+        assertFalse(f.presentationAccepted());
+        when(f.after.getType()).thenReturn(Material.IRON_INGOT);
+        when(f.after.getAmount()).thenReturn(16);
+        assertFalse(f.presentationAccepted());
+        when(f.after.getAmount()).thenReturn(17);
+        when(f.restored.serializeAsBytes()).thenReturn(new byte[]{4, 5, 7});
+        assertFalse(f.presentationAccepted());
+        when(f.after.clone()).thenReturn(f.after);
+        assertFalse(f.presentationAccepted());
+        when(f.after.clone()).thenReturn(f.before);
+        assertFalse(f.presentationAccepted());
+        when(f.after.clone()).thenReturn(f.restored);
+        when(f.after.serializeAsBytes()).thenReturn(new byte[]{1, 2, 3});
+        assertFalse(f.presentationAccepted());
     }
 
     @Test void checksFullRevertedBytesAndOriginalComponent() {

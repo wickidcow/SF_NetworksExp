@@ -1,5 +1,10 @@
 package com.ytdd9527.networksexpansion.utils.databases;
 
+import static io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_MODEL_DATA;
+import static io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_NAME;
+import static io.papermc.paper.datacomponent.DataComponentTypes.ITEM_NAME;
+import static io.papermc.paper.datacomponent.DataComponentTypes.LORE;
+
 import io.github.sefiraat.networks.utils.StackUtils;
 import io.github.thebusybiscuit.slimefun4.utils.itemstack.ItemStackWrapper;
 import java.io.IOException;
@@ -14,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.components.CustomModelDataComponent;
 
 /**
  * Read-only semantic preflight, before drawer cache hydration. The caller must
@@ -140,6 +146,7 @@ final class DrawerTextureCandidateReview {
             this.snapshot = Objects.requireNonNull(snapshot);
             if (!snapshot.matchesGrant(grant)) throw new SQLException("Drawer proposal grant differs from snapshot");
             this.grant = grant;
+            if (grant.isItemUpdate()) throw new SQLException("Drawer item updates require a full classified review");
             changes = List.copyOf(proposed);
             selection = null;
             if (changes.isEmpty() || changes.size() > 128) throw new SQLException("Invalid drawer texture batch");
@@ -211,9 +218,15 @@ final class DrawerTextureCandidateReview {
                     }
                     ItemStack after = DataSource.getItemStack(change.after());
                     if (approved == null || !Arrays.equals(approved.serializeAsBytes(), after.serializeAsBytes())) {
-                        throw new SQLException("Drawer candidate not approved by the current numeric grant: " + row.getKey());
+                        throw new SQLException("Drawer candidate not approved by the current grant: " + row.getKey());
                     }
-                    if (!sameExceptFirstModel(before, after)) throw new SQLException("Non-model drawer change: " + row.getKey());
+                    if (grant.isItemUpdate()) {
+                        if (!sameExceptPresentation(before, after)) {
+                            throw new SQLException("Non-presentation drawer change: " + row.getKey());
+                        }
+                    } else if (!sameExceptFirstModel(before, after)) {
+                        throw new SQLException("Non-model drawer change: " + row.getKey());
+                    }
                     ItemStack decoded = DataSource.getItemStack(DataSource.getBase64String(after));
                     if (!Arrays.equals(after.serializeAsBytes(), decoded.serializeAsBytes())) {
                         throw new SQLException("Drawer serializer loses candidate metadata: " + row.getKey());
@@ -269,17 +282,45 @@ final class DrawerTextureCandidateReview {
         var newMeta = after.getItemMeta();
         var oldModel = oldMeta.getCustomModelDataComponent();
         var newModel = newMeta.getCustomModelDataComponent();
-        var oldFloats = oldModel.getFloats();
-        var newFloats = newModel.getFloats();
-        if (newFloats.isEmpty() || !Float.isFinite(newFloats.getFirst()) || newFloats.getFirst() <= 0
-                || (!oldFloats.isEmpty() && Objects.equals(oldFloats.getFirst(), newFloats.getFirst()))
-                || !oldFloats.subList(Math.min(1, oldFloats.size()), oldFloats.size()).equals(newFloats.subList(1, newFloats.size()))
-                || !oldModel.getFlags().equals(newModel.getFlags()) || !oldModel.getStrings().equals(newModel.getStrings())
-                || !oldModel.getColors().equals(newModel.getColors())) return false;
+        if (!isFirstModelChange(oldModel, newModel)) return false;
         // Restore the exact original component (including absence), then compare
         // full native bytes; do not reconstruct a fresh material-only ItemStack.
         var restored = after.clone();
         newMeta.setCustomModelDataComponent(oldMeta.hasCustomModelDataComponent() ? oldModel : null);
         return restored.setItemMeta(newMeta) && Arrays.equals(before.serializeAsBytes(), restored.serializeAsBytes());
+    }
+
+    /**
+     * Additional proof for an explicitly scoped, classified item update only.
+     * Restore just the permitted components on a detached copy. Paper native
+     * bytes must then match, including all private data and component removals.
+     */
+    @SuppressWarnings("UnstableApiUsage")
+    static boolean sameExceptPresentation(ItemStack before, ItemStack after) {
+        if (before == after || before.getType() != after.getType() || before.getAmount() != after.getAmount()
+                || before.getAmount() <= 0 || !before.hasItemMeta() || !after.hasItemMeta()) return false;
+        var oldModel = before.getItemMeta().getCustomModelDataComponent();
+        var newModel = after.getItemMeta().getCustomModelDataComponent();
+        boolean model = !oldModel.getFloats().equals(newModel.getFloats());
+        if (model && !isFirstModelChange(oldModel, newModel)) return false;
+        byte[] original = before.serializeAsBytes();
+        byte[] candidate = after.serializeAsBytes();
+        if (Arrays.equals(original, candidate)) return false;
+        var restored = after.clone();
+        if (restored == before || restored == after || !Arrays.equals(candidate, restored.serializeAsBytes())) return false;
+        restored.copyDataFrom(before, key -> key.equals(CUSTOM_NAME) || key.equals(ITEM_NAME)
+            || key.equals(LORE) || model && key.equals(CUSTOM_MODEL_DATA));
+        return Arrays.equals(original, restored.serializeAsBytes())
+            && Arrays.equals(original, before.serializeAsBytes()) && Arrays.equals(candidate, after.serializeAsBytes());
+    }
+
+    private static boolean isFirstModelChange(CustomModelDataComponent oldModel, CustomModelDataComponent newModel) {
+        var oldFloats = oldModel.getFloats();
+        var newFloats = newModel.getFloats();
+        return !newFloats.isEmpty() && Float.isFinite(newFloats.getFirst()) && newFloats.getFirst() > 0
+            && (oldFloats.isEmpty() || !Objects.equals(oldFloats.getFirst(), newFloats.getFirst()))
+            && oldFloats.subList(Math.min(1, oldFloats.size()), oldFloats.size()).equals(newFloats.subList(1, newFloats.size()))
+            && oldModel.getFlags().equals(newModel.getFlags()) && oldModel.getStrings().equals(newModel.getStrings())
+            && oldModel.getColors().equals(newModel.getColors());
     }
 }

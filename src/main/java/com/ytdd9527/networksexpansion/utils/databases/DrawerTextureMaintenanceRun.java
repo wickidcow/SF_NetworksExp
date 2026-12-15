@@ -19,6 +19,8 @@ import org.bukkit.Bukkit;
 final class DrawerTextureMaintenanceRun {
     private DrawerTextureMaintenanceRun() { }
 
+    record Result(int reviewed, int notTarget) { }
+
     /**
      * The scheduler must submit each callback to the current primary-thread owner on a later tick.
      * Existing receipts must be explicitly recovered before calling. Never invoke from onEnable's
@@ -26,9 +28,9 @@ final class DrawerTextureMaintenanceRun {
      * lifecycleCurrent must be a thread-safe, monotonic startup-generation predicate (no Bukkit reads).
      * Failure leaves admission sealed; success still requires the same lease and lifecycle at hydration.
      */
-    static int execute(DrawerTextureTransaction.ConnectionFactory factory, DrawerDatabaseLease lease,
+    static Result execute(DrawerTextureTransaction.ConnectionFactory factory, DrawerDatabaseLease lease,
             Path database, DrawerTextureCoreBridge.Grant grant, Consumer<Runnable> schedule,
-            BooleanSupplier lifecycleCurrent, boolean sqlReceipts) throws Exception {
+            BooleanSupplier lifecycleCurrent, boolean sqlReceipts, DrawerMaintenanceCompletionFence fence) throws Exception {
         Objects.requireNonNull(grant);
         try {
             if (Bukkit.isPrimaryThread()) throw new IllegalStateException("Drawer maintenance requires a worker");
@@ -51,7 +53,8 @@ final class DrawerTextureMaintenanceRun {
             BooleanSupplier current = () -> startupOwned.getAsBoolean() && grant.authorized();
             var sql = sqlReceipts ? DrawerSqlMaintenance.open(factory, db, grant.authorization(), current) : null;
             int resumed = sql == null ? 0 : sql.pass().changes().size();
-            return resumed + DrawerTexturePassDriver.run(new DrawerTexturePassDriver.Work<DrawerTextureCandidateReview.Reviewed>() {
+            var work = new DrawerTexturePassDriver.Work<DrawerTextureCandidateReview.Reviewed>() {
+                private int notTarget;
                 private final List<DrawerTextureRowUpdate.Change> committed = new ArrayList<>();
                 private String baseline;
 
@@ -97,6 +100,8 @@ final class DrawerTextureMaintenanceRun {
                     if (!proof.changes().isEmpty() || !proof.coverage().fullySelected()) {
                         throw new SQLException("Drawer final verification is incomplete");
                     }
+                    // Only the final complete scan counts. Each batch scans the same ledger.
+                    notTarget = proof.coverage().notTarget();
                     if (sql != null) {
                         sql.finish(proof, startupOwned, grant);
                         return;
@@ -108,16 +113,23 @@ final class DrawerTextureMaintenanceRun {
                         connection.rollback();
                     }
                     DrawerTextureStartupGuard.requireClear(db.getParent());
-                    if (!startupOwned.getAsBoolean() || !snapshot.owned() || !grant.complete()) {
+                    if (grant.isItemUpdate()) {
+                        // The core pending marker is the only durable pointer to the item checkpoint.
+                        // Finish all addon work while it still exists, as on the SQL backend.
+                        finishItemFiles(current, () -> verifyFinalLedger(factory, db, current, snapshot.fingerprint()),
+                            () -> fence.retire(current), grant::complete);
+                    } else if (!startupOwned.getAsBoolean() || !snapshot.owned() || !grant.complete()) {
                         throw new IOException("Drawer final authorization lost");
                     }
                     // Completion revokes SQL write authority. Keep the same lease while core
                     // retires its marker; neither a timeout nor a missing API admits gameplay.
                     DrawerTextureRetirementGate.await(grant::isRetirementAcknowledged, startupOwned,
                         System::nanoTime, () -> Thread.sleep(100), TimeUnit.SECONDS.toNanos(30));
-                    verifyRetiredLedger(factory, db, startupOwned, snapshot.fingerprint());
+                    if (!grant.isItemUpdate()) verifyFinalLedger(factory, db, startupOwned, snapshot.fingerprint());
                 }
-            }, current);
+            };
+            int reviewed = resumed + DrawerTexturePassDriver.run(work, current);
+            return new Result(reviewed, work.notTarget);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw failure;
@@ -127,8 +139,24 @@ final class DrawerTextureMaintenanceRun {
         }
     }
 
-    /** No grant authority here: a separate query-only connection must reproduce the final ledger. */
-    private static void verifyRetiredLedger(DrawerTextureTransaction.ConnectionFactory factory, Path db,
+    @FunctionalInterface
+    interface FileStep {
+        void run() throws IOException, SQLException;
+    }
+
+    static void finishItemFiles(BooleanSupplier current, FileStep readback, FileStep retireFence,
+            BooleanSupplier complete) throws IOException, SQLException {
+        if (!current.getAsBoolean()) throw new IOException("Lost drawer owner before final readback");
+        readback.run();
+        if (!current.getAsBoolean()) throw new IOException("Lost drawer owner before fence retirement");
+        retireFence.run();
+        if (!current.getAsBoolean() || !complete.getAsBoolean()) {
+            throw new IOException("Lost drawer owner before item update completion");
+        }
+    }
+
+    /** A separate query-only connection must reproduce the final ledger. */
+    private static void verifyFinalLedger(DrawerTextureTransaction.ConnectionFactory factory, Path db,
             BooleanSupplier startupOwned, String fingerprint) throws SQLException {
         DrawerTextureStartupGuard.requireClear(db.getParent());
         try (var connection = DrawerDatabaseConnection.verifyOpened(factory.open(), db, startupOwned)) {
@@ -145,12 +173,12 @@ final class DrawerTextureMaintenanceRun {
                 DrawerTemplateJournal.pathFor(db.getParent()));
             if (!startupOwned.getAsBoolean()
                     || !fingerprint.equals(DrawerTextureReceipt.snapshot(connection, List.of()))) {
-                throw new SQLException("Drawer ledger changed after core retirement");
+                throw new SQLException("Drawer ledger changed during final readback");
             }
             connection.rollback();
         }
         DrawerTextureStartupGuard.requireClear(db.getParent());
-        if (!startupOwned.getAsBoolean()) throw new SQLException("Drawer startup ownership lost after retirement");
+        if (!startupOwned.getAsBoolean()) throw new SQLException("Drawer startup ownership lost during final readback");
     }
 
     private static <T> T primary(Consumer<Runnable> schedule, DrawerTextureReviewSnapshot snapshot, Callable<T> work)
