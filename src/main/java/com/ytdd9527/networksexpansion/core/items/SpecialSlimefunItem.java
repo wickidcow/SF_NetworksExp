@@ -82,7 +82,14 @@ public abstract class SpecialSlimefunItem extends SlimefunItem implements Feedba
     }
 
     private boolean isEnabledByExpansionConfig() {
-        final String id = getId();
+        return isEnabledForConfiguredRegistration(getId());
+    }
+
+    /**
+     * The same feature-selection rules apply to sterile maintenance templates.
+     * This method only reads configuration and does not create/register an item.
+     */
+    public static boolean isEnabledForConfiguredRegistration(@NotNull String id) {
 
         // Original Networks items also inherit this class. Expansion configuration
         // must never suppress the core feature set.

@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.wickidcow.networks"
-version = "1.0.70"
+version = "1.0.71"
 val pluginVersion = version.toString()
 
 // The release baseline is paper-api:1.21.11-R0.1-SNAPSHOT. An opt-in
@@ -126,6 +126,8 @@ repositories {
 dependencies {
     compileOnly("io.papermc.paper:paper-api:${paperApiVersion.get()}")
     compileOnly(files(slimefunCoreJar))
+    // Provided by the Minecraft server. Resolve only for Windows drawer maintenance.
+    compileOnly("net.java.dev.jna:jna:5.17.0")
     implementation("org.bstats:bstats-bukkit:3.2.1")
     implementation("com.jeff-media:MorePersistentDataTypes:2.4.0")
     implementation("dev.sefiraat:SefiLib:0.2.6")

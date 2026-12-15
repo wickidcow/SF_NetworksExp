@@ -77,13 +77,49 @@ class DrawerTemplateJournalTest {
     }
 
     @Test
-    void unacceptedTemporaryFileCannotReplaceTheLastCompleteJournal() throws Exception {
+    void unacceptedTemporaryFileBlocksAllOperationsAndPreservesBothFiles() throws Exception {
         Path journal = DrawerTemplateJournal.pathFor(directory);
-        DrawerTemplateJournal.record(journal, 1, payload("accepted"));
-        Files.writeString(journal.resolveSibling(journal.getFileName() + ".tmp"), "interrupted write");
-        assertEquals(Map.of(1, payload("accepted")), DrawerTemplateJournal.read(journal));
+        String accepted = payload("accepted");
+        DrawerTemplateJournal.record(journal, 1, accepted);
+        Path temporary = journal.resolveSibling(journal.getFileName() + ".tmp");
+        Files.writeString(temporary, "interrupted write");
+        byte[] before = Files.readAllBytes(journal);
+        assertThrows(IOException.class, () -> DrawerTemplateJournal.read(journal));
+        assertThrows(IOException.class, () -> DrawerTemplateJournal.record(journal, 2, payload("next")));
+        assertThrows(IOException.class, () -> DrawerTemplateJournal.removeCommitted(journal, Map.of(1, accepted)));
+        assertThrows(IOException.class, () -> DrawerTemplateJournal.retireStartup(journal, Map.of(1, accepted)));
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        assertEquals("interrupted write", Files.readString(temporary));
+        Files.delete(temporary);
         DrawerTemplateJournal.record(journal, 2, payload("next"));
-        assertEquals(Map.of(1, payload("accepted"), 2, payload("next")), DrawerTemplateJournal.read(journal));
+        assertEquals(Map.of(1, accepted, 2, payload("next")), DrawerTemplateJournal.read(journal));
+    }
+
+    @Test
+    void temporaryWithoutMainIsNotAnEmptyJournal() throws Exception {
+        Path journal = DrawerTemplateJournal.pathFor(directory);
+        Path temporary = journal.resolveSibling(journal.getFileName() + ".tmp");
+        Files.createDirectory(temporary);
+        assertThrows(IOException.class, () -> DrawerTemplateJournal.requireSafePaths(journal));
+        assertThrows(IOException.class, () -> DrawerTemplateJournal.record(journal, 1, payload("next")));
+        assertFalse(Files.exists(journal));
+        assertTrue(Files.isDirectory(temporary));
+    }
+
+    @Test
+    void startupRetirementRequiresTheEntireVerifiedReceiptSet() throws Exception {
+        Path journal = DrawerTemplateJournal.pathFor(directory);
+        String first = payload("original");
+        String second = payload("other");
+        DrawerTemplateJournal.record(journal, 1, first);
+        DrawerTemplateJournal.record(journal, 2, second);
+        byte[] before = Files.readAllBytes(journal);
+        assertThrows(IOException.class, () -> DrawerTemplateJournal.retireStartup(journal, Map.of(1, first)));
+        assertThrows(IOException.class, () -> DrawerTemplateJournal.retireStartup(journal, Map.of(1, second, 2, second)));
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        DrawerTemplateJournal.retireStartup(journal, Map.of(1, first, 2, second));
+        assertFalse(Files.exists(journal));
+        assertTrue(DrawerTemplateJournal.read(journal).isEmpty());
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.balugaq.netex.api.data;
 
 import com.balugaq.netex.api.enums.StorageUnitType;
 import com.ytdd9527.networksexpansion.implementation.machines.unit.NetworksDrawer;
+import com.ytdd9527.networksexpansion.utils.databases.DataSource;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import io.github.sefiraat.networks.network.NetworkRoot;
 import io.github.sefiraat.networks.network.stackcaches.ItemRequest;
@@ -245,52 +246,64 @@ public class StorageUnitData {
         return addStoredItem0(getLastLocation(), item, amount, contentLocked, force);
     }
 
+    /** Called under this drawer's monitor, before admitting a new mutation. */
+    private boolean rejectNewMutation() {
+        return withdrawalPreparing || sourceTransferActive || sourceTransferUnverified
+            || DataSource.isGameplayQuarantined();
+    }
+
     public synchronized void setPlaced(boolean isPlaced) {
-        if (sourceTransferActive || sourceTransferUnverified) {
+        if (rejectNewMutation()) {
             return;
         }
         if (this.isPlaced != isPlaced) {
+            DataStorage.persistContainerStatus(this, isPlaced);
             this.isPlaced = isPlaced;
-            DataStorage.setContainerStatus(id, isPlaced);
         }
     }
 
     public synchronized void setSizeType(@NotNull StorageUnitType sizeType) {
-        if (sourceTransferActive || sourceTransferUnverified) {
+        if (rejectNewMutation()) {
             return;
         }
         if (this.sizeType != sizeType) {
+            DataStorage.persistContainerSizeType(this, sizeType);
             this.sizeType = sizeType;
-            DataStorage.setContainerSizeType(id, sizeType);
         }
     }
 
     public synchronized void setLastLocation(@NotNull Location lastLocation) {
-        if (sourceTransferActive || sourceTransferUnverified) {
+        if (rejectNewMutation()) {
             return;
         }
         if (!lastLocation.equals(this.lastLocation)) {
-            this.lastLocation = lastLocation.clone();
-            DataStorage.setContainerLocation(id, this.lastLocation);
+            Location next = lastLocation.clone();
+            DataStorage.persistContainerLocation(this, next);
+            this.lastLocation = next;
         }
     }
 
     public synchronized void removeItem(int itemId) {
-        if (sourceTransferActive || sourceTransferUnverified) {
+        if (rejectNewMutation()) {
             return;
         }
+        removeItem0(itemId);
+    }
+
+    /** Internal cleanup for a mutation that already owns the drawer. */
+    private void removeItem0(int itemId) {
         if (storedItems.remove(itemId) != null) {
             DataStorage.deleteStoredItem(id, itemId);
         }
     }
 
     public synchronized void setItemAmount(int itemId, int amount) {
-        if (sourceTransferActive || sourceTransferUnverified) {
+        if (rejectNewMutation()) {
             return;
         }
         if (amount < 0) {
             // Directly remove
-            removeItem(itemId);
+            removeItem0(itemId);
             return;
         }
         ItemContainer container = storedItems.get(itemId);
@@ -301,14 +314,14 @@ public class StorageUnitData {
     }
 
     public synchronized void removeAmount(int itemId, int amount) {
-        if (sourceTransferActive || sourceTransferUnverified) {
+        if (rejectNewMutation()) {
             return;
         }
         ItemContainer container = storedItems.get(itemId);
         if (container != null) {
             container.removeAmount(amount);
             if (container.getAmount() <= 0 && !NetworksDrawer.isLocked(getLastLocation())) {
-                removeItem(itemId);
+                removeItem0(itemId);
                 return;
             }
             DataStorage.setStoredAmount(id, itemId, container.getAmount());
@@ -407,7 +420,7 @@ public class StorageUnitData {
         @NotNull ItemRequest itemRequest,
         boolean contentLocked) {
 
-        if (sourceTransferActive || sourceTransferUnverified) {
+        if (rejectNewMutation()) {
             return null;
         }
         final ItemStack template = itemRequest.getItemStack();
@@ -455,7 +468,7 @@ public class StorageUnitData {
         int requested,
         boolean contentLocked) {
 
-        if (withdrawalPreparing) {
+        if (withdrawalPreparing || DataSource.isGameplayQuarantined()) {
             return null;
         }
         withdrawalPreparing = true;
@@ -469,7 +482,7 @@ public class StorageUnitData {
             final int taken = Math.min(requested, available);
             if (taken <= 0) {
                 if (!contentLocked) {
-                    removeItem(container.getId());
+                    removeItem0(container.getId());
                 }
                 return null;
             }
@@ -478,7 +491,8 @@ public class StorageUnitData {
             // complete returned stack before any balance or persistence mutation.
             final ItemStack result = template.clone();
             result.setAmount(taken);
-            if (storedItems.get(container.getId()) != container || container.getAmount() != available) {
+            if (DataSource.isGameplayQuarantined()
+                || storedItems.get(container.getId()) != container || container.getAmount() != available) {
                 // A preparation callback changed the source. Do not debit an old
                 // snapshot or remove a replacement container with the same ID.
                 return null;
@@ -486,7 +500,7 @@ public class StorageUnitData {
 
             container.removeAmount(taken);
             if (container.getAmount() <= 0 && !contentLocked) {
-                removeItem(container.getId());
+                removeItem0(container.getId());
             } else {
                 DataStorage.setStoredAmount(id, container.getId(), Math.max(0, container.getAmount()));
             }
@@ -539,7 +553,8 @@ public class StorageUnitData {
 
     public synchronized void depositItemStack0(
         @NotNull Location accessor, @Nullable ItemStack itemsToDeposit, boolean contentLocked, boolean force) {
-        if (sourceTransferActive || sourceTransferUnverified || itemsToDeposit == null
+        if (rejectNewMutation()
+            || itemsToDeposit == null
             || itemsToDeposit.getType().isAir()
             || itemsToDeposit.getAmount() <= 0
             || isBlacklisted(itemsToDeposit)) {
@@ -554,7 +569,7 @@ public class StorageUnitData {
             // and the complete physical input, including when Void Excess is enabled.
             return;
         }
-        if (NetworksDrawer.isVoidExcess(getLastLocation()) && matchedExistingType) {
+        if (!DataSource.isGameplayQuarantined() && NetworksDrawer.isVoidExcess(getLastLocation()) && matchedExistingType) {
             // Preserve historical drawer semantics: only overflow for an already stored item type is voided.
             itemsToDeposit.setAmount(0);
         } else {
@@ -584,11 +599,13 @@ public class StorageUnitData {
         return Math.max(0, addStoredItemWithReceipt(accessor, item, amount, contentLocked, force));
     }
 
-    /** Internal negative receipt distinguishes invalid stock from ordinary full capacity. */
+    /** Internal negative receipt distinguishes unsafe admission/stock from ordinary full capacity. */
     private int addStoredItemWithReceipt(
         Location accessor, ItemStack item, int amount, boolean contentLocked, boolean force) {
-        if (sourceTransferActive || sourceTransferUnverified
-            || item.getType().isAir() || amount <= 0 || isBlacklisted(item)) {
+        if (rejectNewMutation()) {
+            return -1;
+        }
+        if (item.getType().isAir() || amount <= 0 || isBlacklisted(item)) {
             return 0;
         }
 
@@ -632,6 +649,9 @@ public class StorageUnitData {
             return 0;
         }
         final int itemId = DataStorage.getItemId(item);
+        if (DataSource.isGameplayQuarantined()) {
+            return -1;
+        }
         final ItemContainer existing = storedItems.putIfAbsent(itemId, new ItemContainer(itemId, item, accepted));
         if (existing == null) {
             DataStorage.addStoredItem(id, itemId, accepted);
@@ -668,7 +688,8 @@ public class StorageUnitData {
         boolean force,
         @NotNull SourceDebit sourceDebit
     ) {
-        if (sourceTransferActive || sourceTransferUnverified || incoming.getType().isAir()
+        if (rejectNewMutation()
+            || incoming.getType().isAir()
             || incoming.getAmount() <= 0 || isBlacklisted(incoming)) return 0;
         for (ItemContainer existing : storedItems.values()) {
             if (existing.isSimilar(incoming)) {
@@ -684,7 +705,7 @@ public class StorageUnitData {
         // a verified refusal. The absolute amount publication below upserts SQL.
         int itemId = DataStorage.getItemId(incoming);
         ItemContainer prepared = new ItemContainer(itemId, incoming, 0);
-        if (sourceTransferActive || sourceTransferUnverified
+        if (rejectNewMutation()
             || (!force && (contentLocked || NetworksDrawer.isLocked(lastLocation)))
             || storedItems.size() >= sizeType.getMaxItemCount()) return 0;
         ItemContainer existing = storedItems.putIfAbsent(itemId, prepared);
@@ -703,7 +724,7 @@ public class StorageUnitData {
         Location accessor, ItemContainer destination, ItemStack incoming, long available,
         boolean consumeOverflow, SourceDebit sourceDebit
     ) {
-        if (withdrawalPreparing || sourceTransferActive || sourceTransferUnverified || available <= 0) {
+        if (rejectNewMutation() || available <= 0) {
             return 0;
         }
         sourceTransferActive = true;
@@ -729,9 +750,12 @@ public class StorageUnitData {
                 BooleanSupplier destinationUnchanged = () -> storedItems.get(destination.getId()) == destination
                     && destination.getAmount() == before && sizeType.getEachMaxSize() == maximum
                     && identity.equals(destination.getSampleDirectly());
-                if (!destinationUnchanged.getAsBoolean()) {
+                if (!destinationUnchanged.getAsBoolean() || DataSource.isGameplayQuarantined()) {
                     return 0;
                 }
+                // Admission ends here. If quarantine begins inside the physical
+                // callback, finish the verified debit/credit and amount receipt;
+                // rejecting after a physical debit would lose the transferred stock.
                 sourceMayHaveChanged = true;
                 if (!sourceDebit.commit(planned, destinationUnchanged)) {
                     sourceMayHaveChanged = false;
@@ -765,6 +789,11 @@ public class StorageUnitData {
         return sourceTransferUnverified;
     }
 
+    /** Refuses unrelated lifecycle work during an active or unresolved transfer receipt. */
+    public synchronized boolean hasPendingOrUnverifiedTransfer() {
+        return withdrawalPreparing || sourceTransferActive || sourceTransferUnverified;
+    }
+
     /**
      * Retains drawer ownership until the destination reports its exact physical
      * addition. No unused withdrawal is sent back through input Void Excess or
@@ -777,7 +806,8 @@ public class StorageUnitData {
         boolean contentLocked,
         @NotNull DestinationCredit destinationCredit
     ) {
-        if (sourceTransferActive || sourceTransferUnverified || requested <= 0) return 0;
+        if (rejectNewMutation()
+            || requested <= 0) return 0;
         sourceTransferActive = true;
         boolean destinationMayHaveChanged = false;
         try {
@@ -790,7 +820,9 @@ public class StorageUnitData {
                 offered.setAmount(planned);
                 BooleanSupplier sourceUnchanged = () -> storedItems.get(source.getId()) == source
                     && source.getAmount() == before && identity.equals(source.getSampleDirectly());
-                if (!sourceUnchanged.getAsBoolean()) return 0;
+                if (!sourceUnchanged.getAsBoolean() || DataSource.isGameplayQuarantined()) return 0;
+                // Complete the authoritative receipt even if SQL is quarantined
+                // while the physical destination is accepting this admitted transfer.
                 destinationMayHaveChanged = true;
                 int accepted = destinationCredit.commit(offered, sourceUnchanged);
                 if (accepted < 0 || accepted > planned || !sourceUnchanged.getAsBoolean()) {
@@ -836,6 +868,9 @@ public class StorageUnitData {
 
     private int addToContainer(@NotNull ItemContainer container, int requested) {
         synchronized (container) {
+            if (DataSource.isGameplayQuarantined()) {
+                return -1;
+            }
             final int current = container.getAmount();
             if (current < 0 || current > sizeType.getEachMaxSize()) {
                 return -1;

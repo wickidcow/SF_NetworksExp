@@ -5,8 +5,8 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -35,12 +35,25 @@ public final class DrawerTemplateJournal {
         return dataFolder.resolve(FILE_NAME);
     }
 
-    public static synchronized Map<Integer, String> read(Path journal) throws IOException {
-        if (Files.notExists(journal)) {
-            return Collections.emptyMap();
+    private static Path temporaryPath(Path journal) {
+        return journal.resolveSibling(journal.getFileName() + ".tmp");
+    }
+
+    static void requireSafePaths(Path journal) throws IOException {
+        Path temporary = temporaryPath(journal);
+        if (!Files.notExists(temporary, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Ambiguous Networks item-template journal temporary file: " + temporary);
         }
-        if (!Files.isRegularFile(journal)) {
-            throw new IOException("Networks item-template journal is not a regular file: " + journal);
+        if (!Files.notExists(journal, LinkOption.NOFOLLOW_LINKS)
+            && !Files.isRegularFile(journal, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Unsafe Networks item-template journal path: " + journal);
+        }
+    }
+
+    public static synchronized Map<Integer, String> read(Path journal) throws IOException {
+        requireSafePaths(journal);
+        if (Files.notExists(journal, LinkOption.NOFOLLOW_LINKS)) {
+            return Collections.emptyMap();
         }
         Map<Integer, String> entries = new LinkedHashMap<>();
         try (BufferedReader reader = Files.newBufferedReader(journal, StandardCharsets.UTF_8)) {
@@ -89,10 +102,24 @@ public final class DrawerTemplateJournal {
     /** Remove only exact identities after their SQLite transaction has durably committed. */
     public static synchronized void removeCommitted(Path journal, Map<Integer, String> committed) throws IOException {
         Map<Integer, String> entries = new LinkedHashMap<>(read(journal));
+        boolean changed = false;
         for (Map.Entry<Integer, String> entry : committed.entrySet()) {
-            entries.remove(entry.getKey(), entry.getValue());
+            changed |= entries.remove(entry.getKey(), entry.getValue());
         }
-        write(journal, entries);
+        if (changed) {
+            write(journal, entries);
+        }
+    }
+
+    /** Startup holds the exclusive database lease; refuse any change to the replayed receipt set. */
+    static synchronized void retireStartup(Path journal, Map<Integer, String> committed) throws IOException {
+        if (committed.isEmpty() || !read(journal).equals(committed)) {
+            throw new IOException("Networks startup item-template receipt set changed before retirement");
+        }
+        write(journal, Collections.emptyMap());
+        if (!Files.notExists(journal, LinkOption.NOFOLLOW_LINKS) || !read(journal).isEmpty()) {
+            throw new IOException("Networks startup item-template receipt retirement was not confirmed");
+        }
     }
 
     private static void validate(int id, String serialized) {
@@ -118,14 +145,15 @@ public final class DrawerTemplateJournal {
             throw new IOException("Networks item-template journal has no parent directory");
         }
         Files.createDirectories(parent);
-        Path temporary = journal.resolveSibling(journal.getFileName() + ".tmp");
+        requireSafePaths(journal);
+        Path temporary = temporaryPath(journal);
         if (entries.isEmpty()) {
             Files.deleteIfExists(journal);
-            Files.deleteIfExists(temporary);
             forceDirectory(parent);
             return;
         }
-        try (BufferedWriter writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8)) {
+        try (BufferedWriter writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8,
+            StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
             writer.write(HEADER);
             writer.newLine();
             for (Map.Entry<Integer, String> entry : new TreeMap<>(entries).entrySet()) {
@@ -137,14 +165,11 @@ public final class DrawerTemplateJournal {
                 writer.newLine();
             }
         }
-        try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
+        try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
             channel.force(true);
         }
-        try {
-            Files.move(temporary, journal, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException ignored) {
-            Files.move(temporary, journal, StandardCopyOption.REPLACE_EXISTING);
-        }
+        // Refuse a non-atomic publication rather than destroy the last complete receipt.
+        Files.move(temporary, journal, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         forceDirectory(parent);
     }
 

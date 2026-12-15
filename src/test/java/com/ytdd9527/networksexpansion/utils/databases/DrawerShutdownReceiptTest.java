@@ -15,10 +15,15 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockbukkit.mockbukkit.MockBukkit;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -108,6 +113,24 @@ class DrawerShutdownReceiptTest {
     }
 
     @Test
+    void ordinaryPublicConstructorWithoutStartupPermitRefusesBeforeFilesystem() throws Exception {
+        Path absent = directory.resolve("unapproved-startup");
+        Networks previous = Networks.getInstance();
+        Networks unapproved = mock(Networks.class);
+        when(unapproved.getDataFolder()).thenReturn(absent.toFile());
+        field("instance").set(null, unapproved);
+        try {
+            java.sql.SQLException failure = assertThrows(java.sql.SQLException.class, DataSource::new);
+            assertTrue(failure.getMessage().contains("ordinary database startup permit"));
+            org.mockito.Mockito.verify(unapproved, org.mockito.Mockito.never()).getDataFolder();
+            assertFalse(Files.exists(absent));
+            assertTrue(source.isOpen(), "A rejected constructor cannot close the original owner");
+        } finally {
+            field("instance").set(null, previous);
+        }
+    }
+
+    @Test
     void unstartedSaveKeepsDetachedAbsoluteAmountAfterRestart() throws Exception {
         seed(3, 10);
         try (PausedWorker ignored = pauseWorker()) {
@@ -162,6 +185,242 @@ class DrawerShutdownReceiptTest {
         }
         reopenAndReplay();
         assertEquals(Map.of("7:3", 4), rows(), "Reinsert recovery is absolute, not old amount plus new amount");
+    }
+
+    @Test
+    void retainedZeroSurvivesOrdinarySaveAndRestartWithoutLoadedLockCache() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        DataStorage.setStoredAmount(7, 3, 0);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(Map.of("7:3", 0, "7:4", 9), rows(),
+            "An explicit zero amount retains the item reservation even without a loaded drawer");
+        assertFalse(Files.exists(source.getRecoveryJournalFile()));
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 0, "7:4", 9), rows());
+        DataStorage.deleteStoredItem(7, 3);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        reopenAndReplay();
+        assertEquals(Map.of("7:4", 9), rows(), "An explicit deletion still removes the zero reservation");
+    }
+
+    @Test
+    void cancelledZeroAndDeletionReplayWithDistinctSignedIntent() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        seed(5, 11);
+        try (PausedWorker ignored = pauseWorker()) {
+            DataStorage.setStoredAmount(7, 3, 0);
+            DataStorage.deleteStoredItem(7, 4);
+            DataStorage.saveAmountChange();
+            cancelAndCheckpoint();
+            assertEquals(Map.of("7:3", 10, "7:4", 9, "7:5", 11), rows(),
+                "Cancelled SQL leaves all original balances intact");
+            assertEquals(Map.of(new DrawerRecoveryJournal.Key(7, 3), 0,
+                new DrawerRecoveryJournal.Key(7, 4), -1),
+                DrawerRecoveryJournal.read(source.getRecoveryJournalFile()));
+        }
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 0, "7:5", 11), rows(),
+            "Startup replay must retain zero, delete only the tombstone, and preserve unrelated stock");
+    }
+
+    @Test
+    void zeroUpsertFailureRollsBackBatchAndRetainsSignedReceipt() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        seed(5, 11);
+        sql("CREATE TRIGGER reject_test_zero BEFORE UPDATE ON ItemStored "
+            + "WHEN NEW.ItemID = '3' AND NEW.Amount = '0' "
+            + "BEGIN SELECT RAISE(ABORT, 'injected-zero-failure'); END;");
+        DataStorage.setStoredAmount(7, 3, 0);
+        // Exercise the buffered tombstone in the same SQL batch, without a separate direct DELETE.
+        DataStorage.setStoredAmount(7, 4, -1);
+        DataStorage.setStoredAmount(7, 5, 12);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals("save-failed", DataStorage.getLastSaveStatus());
+        assertEquals(Map.of("7:3", 10, "7:4", 9, "7:5", 11), rows());
+        assertEquals(Map.of(new DrawerRecoveryJournal.Key(7, 3), 0,
+            new DrawerRecoveryJournal.Key(7, 4), -1,
+            new DrawerRecoveryJournal.Key(7, 5), 12),
+            DrawerRecoveryJournal.read(source.getRecoveryJournalFile()));
+        sql("DROP TRIGGER reject_test_zero;");
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(Map.of("7:3", 0, "7:5", 12), rows());
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 0, "7:5", 12), rows());
+    }
+
+    @Test
+    void failedStartupReplayCannotAdmitGameplayAndRetainsReceipt() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7, 4, -1)));
+        Map<DrawerRecoveryJournal.Key, Integer> before = DrawerRecoveryJournal.read(journal);
+        sql("CREATE TRIGGER reject_startup_replay BEFORE UPDATE ON ItemStored "
+            + "WHEN NEW.ItemID = '3' BEGIN SELECT RAISE(ABORT, 'startup-replay-failure'); END;");
+        DataStorage.replayRecoveryJournal();
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals("recovery-failed", DataStorage.getLastSaveStatus());
+        assertEquals(Map.of("7:3", 10, "7:4", 9), rows());
+        assertEquals(before, DrawerRecoveryJournal.read(journal));
+        sql("DROP TRIGGER reject_startup_replay;");
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 7), rows());
+    }
+
+    @Test
+    void startupReplayRefusesSilentUpdateAndDeleteFailures() throws Exception {
+        seed(3, 10);
+        seed(4, 9);
+        seed(9, 6);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 0, 4, -1, 5, 8)));
+        byte[] before = Files.readAllBytes(journal);
+        sql("CREATE TRIGGER ignore_test_update BEFORE UPDATE ON ItemStored "
+            + "WHEN NEW.ItemID = '3' BEGIN SELECT RAISE(IGNORE); END;");
+        DataStorage.replayRecoveryJournal();
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals(Map.of("7:3", 10, "7:4", 9, "7:9", 6), rows());
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        sql("DROP TRIGGER ignore_test_update;");
+        sql("CREATE TRIGGER ignore_test_delete BEFORE DELETE ON ItemStored "
+            + "WHEN OLD.ItemID = '4' BEGIN SELECT RAISE(IGNORE); END;");
+        DataStorage.replayRecoveryJournal();
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals(Map.of("7:3", 10, "7:4", 9, "7:9", 6), rows());
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        sql("DROP TRIGGER ignore_test_delete;");
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 0, "7:5", 8, "7:9", 6), rows());
+    }
+
+    @Test
+    void changedStartupReceiptBeforeQueuedReplayIsPreservedWithoutSqlChanges() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        try (PausedWorker paused = pauseWorker()) {
+            DataStorage.replayRecoveryJournal();
+            DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 2)));
+            byte[] changed = Files.readAllBytes(journal);
+            paused.release.countDown();
+            assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+            assertEquals(Map.of("7:3", 10), rows());
+            assertArrayEquals(changed, Files.readAllBytes(journal));
+        }
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 2), rows());
+    }
+
+    @Test
+    void startupAdmissionRechecksReceiptAfterEarlierEmptyResult() throws Exception {
+        seed(3, 10);
+        DataStorage.replayRecoveryJournal();
+        assertEquals("recovery-empty", DataStorage.getLastSaveStatus());
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        byte[] before = Files.readAllBytes(journal);
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals(Map.of("7:3", 10), rows());
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 7), rows());
+    }
+
+    @Test
+    void startupRetirementRefusesChangedOrAmbiguousReceipt() throws Exception {
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 2)));
+        byte[] before = Files.readAllBytes(journal);
+        assertThrows(java.io.IOException.class,
+            () -> DrawerRecoveryJournal.retireStartupReplay(journal, Map.of(7, Map.of(3, 7))));
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        Path temporary = journal.resolveSibling(journal.getFileName() + ".tmp");
+        Files.writeString(temporary, "ambiguous");
+        assertThrows(java.io.IOException.class,
+            () -> DrawerRecoveryJournal.retireStartupReplay(journal, Map.of(7, Map.of(3, 2))));
+        assertArrayEquals(before, Files.readAllBytes(journal));
+        assertEquals("ambiguous", Files.readString(temporary));
+    }
+
+    @Test
+    void startupAdmissionRefusesQueueRejection() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        assertTrue(queue.shutdown(5_000));
+        DataStorage.replayRecoveryJournal();
+        assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(5_000));
+        assertEquals(Map.of("7:3", 10), rows());
+        assertEquals(Map.of(new DrawerRecoveryJournal.Key(7, 3), 7), DrawerRecoveryJournal.read(journal));
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 7), rows());
+    }
+
+    @Test
+    void startupAdmissionRefusesUnfinishedRecovery() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        try (PausedWorker paused = pauseWorker()) {
+            DataStorage.replayRecoveryJournal();
+            assertThrows(IllegalStateException.class, () -> DataStorage.requireStartupRecoveryComplete(0));
+            assertEquals(Map.of("7:3", 10), rows());
+            assertEquals(Map.of(new DrawerRecoveryJournal.Key(7, 3), 7), DrawerRecoveryJournal.read(journal));
+            paused.release.countDown();
+            DataStorage.requireStartupRecoveryComplete(5_000);
+        }
+        assertEquals(Map.of("7:3", 7), rows());
+        assertFalse(Files.exists(journal));
+    }
+
+    @Test
+    void disabledRecoveryWithExistingReceiptRefusesDatabaseStartup() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        byte[] original = Files.readAllBytes(journal);
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        config.set("database.recovery-journal", false);
+        assertThrows(java.sql.SQLException.class, () -> new DataSource(() -> { }));
+        assertArrayEquals(original, Files.readAllBytes(journal));
+        assertEquals(Map.of("7:3", 10), rows());
+        config.set("database.recovery-journal", true);
+        reopenAndReplay();
+        assertEquals(Map.of("7:3", 7), rows());
+    }
+
+    @Test
+    void ambiguousTemporaryReceiptRefusesDatabaseStartupWithoutDeletingEitherFile() throws Exception {
+        seed(3, 10);
+        Path journal = source.getRecoveryJournalFile();
+        DrawerRecoveryJournal.writeSnapshot(journal, Map.of(7, Map.of(3, 7)));
+        Path temporary = journal.resolveSibling(journal.getFileName() + ".tmp");
+        Files.writeString(temporary, "ambiguous newer intent");
+        byte[] original = Files.readAllBytes(journal);
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        assertThrows(java.sql.SQLException.class, () -> new DataSource(() -> { }));
+        assertArrayEquals(original, Files.readAllBytes(journal));
+        assertEquals("ambiguous newer intent", Files.readString(temporary));
+        assertEquals(Map.of("7:3", 10), rows());
+    }
+
+    @Test
+    void productionStartupGatesItemRegistrationAndAutosaveOnRecovery() throws Exception {
+        String code = Files.readString(Path.of("src/main/java/io/github/sefiraat/networks/Networks.java"));
+        int replay = code.indexOf("DataStorage.replayRecoveryJournal();");
+        int gate = code.indexOf("DataStorage.requireStartupRecoveryComplete(15_000L);", replay);
+        int autosave = code.indexOf("startAutoSave();", gate);
+        int registration = code.indexOf("SetupUtil.setupAll();", gate);
+        assertTrue(replay >= 0 && gate > replay && autosave > gate && registration > gate);
     }
 
     @Test
@@ -221,10 +480,68 @@ class DrawerShutdownReceiptTest {
         assertEquals("save-failed", DataStorage.getLastSaveStatus());
         assertEquals(Map.of("7:3", 10), rows(), "The real JDBC transaction must roll back all writes");
         assertEquals(2, DataStorage.getPendingAmountChangeCount());
+        assertFalse(source.isQuarantined(), "A verified rollback keeps the existing retry policy");
+        assertFalse(DataSource.isGameplayQuarantined());
         sql("DROP TRIGGER reject_test_update;");
         DataStorage.saveAmountChange();
         assertTrue(queue.awaitDrained(5_000));
         assertEquals(Map.of("7:3", 17, "7:4", 8), rows());
+    }
+
+    @Test
+    void uncertainRollbackBlocksLaterQueuedSqlAndReplaysExactPendingAmountsAfterRestart() throws Exception {
+        seed(3, 10);
+        seed(4, 50);
+        sql("CREATE TRIGGER reject_test_update BEFORE UPDATE ON ItemStored "
+            + "WHEN NEW.ItemID = '3' BEGIN SELECT RAISE(ABORT, 'injected-test-write-failure'); END;");
+
+        // Keep the production lease, queue, journal and SQLite handle; inject only
+        // the rollback failure through the actual owned connection.
+        Field field = DataSource.class.getDeclaredField("connection");
+        field.setAccessible(true);
+        Connection real = (Connection) field.get(source);
+        List<String> calls = new ArrayList<>();
+        Connection fault = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+            new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                calls.add(method.getName());
+                if (method.getName().equals("rollback")) throw new SQLException("Injected rollback failure");
+                try {
+                    return method.invoke(real, args);
+                } catch (InvocationTargetException exception) {
+                    throw exception.getCause();
+                }
+            });
+        field.set(source, fault);
+        DataStorage.setStoredAmount(7, 3, 17);
+        DataStorage.setStoredAmount(7, 4, 20);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertTrue(source.isQuarantined());
+        assertTrue(DataSource.isGameplayQuarantined());
+        assertFalse(source.isOpen());
+        assertFalse(real.getAutoCommit());
+        assertEquals("save-failed", DataStorage.getLastSaveStatus());
+        assertEquals(Map.of("7:3", 10, "7:4", 50), rows());
+        assertEquals(2, DataStorage.getPendingAmountChangeCount());
+
+        int count = calls.size();
+        // A subsequent independent direct stock task and retry must never reach
+        // the uncertain JDBC connection. Existing absolute receipts remain owned.
+        source.addStoredItem(7, 4, 1);
+        DataStorage.saveAmountChange();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(count, calls.size());
+        assertThrows(IllegalStateException.class, source::getNextContainerId);
+        assertEquals(Map.of("7:3", 10, "7:4", 50), rows());
+
+        DataStorage.checkpointPendingChangesForShutdown();
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("DROP TRIGGER reject_test_update;");
+        reopenAndReplay();
+        assertFalse(source.isQuarantined());
+        assertFalse(DataSource.isGameplayQuarantined());
+        assertEquals(Map.of("7:3", 17, "7:4", 20), rows());
     }
 
     @Test
@@ -260,6 +577,33 @@ class DrawerShutdownReceiptTest {
     }
 
     @Test
+    void unavailableCoreObservationRefusesBeforeOpeningDatabaseAndReleasesLease() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        source = null;
+        Path db = directory.resolve("CargoStorageUnits.db");
+        byte[] before = Files.readAllBytes(db);
+        config.set("database.startup-backups.enabled", true);
+        List<String> names;
+        try (var paths = Files.list(directory)) {
+            names = paths.map(path -> path.getFileName().toString()).sorted().toList();
+        }
+        SQLException rejected = assertThrows(SQLException.class, () -> new DataSource(() -> {
+            // The observation must run after acquisition of the cooperative lease.
+            assertThrows(java.io.IOException.class, () -> DrawerDatabaseLease.acquire(directory));
+            throw new SQLException("UNAVAILABLE");
+        }));
+        assertEquals("UNAVAILABLE", rejected.getMessage());
+        assertArrayEquals(before, Files.readAllBytes(db));
+        try (var paths = Files.list(directory)) {
+            assertEquals(names, paths.map(path -> path.getFileName().toString()).sorted().toList());
+        }
+        try (var lease = DrawerDatabaseLease.acquire(directory)) {
+            assertTrue(lease.owns(directory));
+        }
+    }
+
+    @Test
     void configuredDisabledJournalDoesNotPreventNormalSqlOrCreateAFile() throws Exception {
         config.set("database.recovery-journal", false);
         DataStorage.setStoredAmount(7, 3, 4);
@@ -290,7 +634,7 @@ class DrawerShutdownReceiptTest {
     private void openRuntime() throws Exception {
         queue = new QueryQueue();
         field("queryQueue").set(null, queue);
-        source = new DataSource();
+        source = new DataSource(() -> { });
         field("dataSource").set(null, source);
         queue.startThread();
         assertTrue(queue.awaitDrained(5_000), "Initial counter writes complete before the scenario");
@@ -302,7 +646,7 @@ class DrawerShutdownReceiptTest {
         DataStorage.clearRuntimeCache();
         openRuntime();
         DataStorage.replayRecoveryJournal();
-        assertTrue(queue.awaitDrained(5_000));
+        DataStorage.requireStartupRecoveryComplete(5_000);
         assertFalse(DataStorage.isSaveInFlight());
         assertFalse(Files.exists(source.getRecoveryJournalFile()), "Successful replay removes committed entries");
         Map<String, Integer> firstReplay = rows();

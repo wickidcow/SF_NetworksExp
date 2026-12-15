@@ -49,12 +49,8 @@ public record MinecraftVersion(int major, int minor, int patch) implements Compa
     }
 
     public static MinecraftVersion deserialize(String s) {
-        String[] split = s.split("\\.");
-        if (split.length < 2) throw new IllegalArgumentException("Invalid version string: " + s);
-        int major = Integer.parseUnsignedInt(split[0]);
-        int minor = Integer.parseUnsignedInt(split[1]);
-        int patch = Integer.parseUnsignedInt(split.length == 2 ? "0" : split[2]);
-        return MinecraftVersion.of(major, minor, patch);
+        int[] components = MinecraftReleaseVersion.components(s);
+        return MinecraftVersion.of(components[0], components[1], components[2]);
     }
 
     public static MinecraftVersion of(int major, int minor, int patch) {

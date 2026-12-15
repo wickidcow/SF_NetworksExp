@@ -1,5 +1,6 @@
 package networksprobe;
 
+import com.jeff_media.morepersistentdatatypes.DataType;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import com.ytdd9527.networksexpansion.implementation.machines.manual.ItemDifferenter;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.function.UnaryOperator;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -57,6 +59,10 @@ public final class QuantumRestartProbe extends JavaPlugin {
     private static final int Z = 112;
     private static final int COUNT = 22;
     private static final int OUTPUT = 64;
+    // A real tier-14 capacity, not the artificial Long.MAX_VALUE cache used
+    // for arithmetic boundaries in the original disposable bulk fixture.
+    private static final long LONG_COUNT = 70_368_744_177_665L;
+    private static final int LONG_OUTPUT = 17;
     private static final String OWNER = "persisted-quantum-owner";
     private static final String OWNER_KEY = "physical_owner";
 
@@ -74,6 +80,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 verifyCrossVersionMapTint(phase);
                 MetadataCompatibilityProbe.verify(this, phase);
                 verifyNativeVanillaCustomModels(phase);
+                verifyNativePortableQuantumTextureRefresh(phase);
                 verifyNativeHistoricalNameIdentity(phase);
                 if ("seed".equals(phase)) {
                     seed();
@@ -676,6 +683,126 @@ public final class QuantumRestartProbe extends JavaPlugin {
             + ", legacyEquals=" + Objects.equals(actual, DamageTypeTags.IS_FIRE);
     }
 
+    /** Real portable storage payload and codec; do not infer this from MockBukkit's legacy model field. */
+    private void verifyNativePortableQuantumTextureRefresh(String phase) throws Exception {
+        var legacy = new NamespacedKey("networks-changed", "quantum_storage");
+        var current = new NamespacedKey("networks", "quantum_storage");
+        var oldItem = new NamespacedKey("networks-changed", "item");
+        var itemKey = new NamespacedKey("networks", "item");
+        var amount = new NamespacedKey("networks-changed", "amount");
+        var limit = new NamespacedKey("networks-changed", "max_amount");
+        var voidKey = new NamespacedKey("networks-changed", "void");
+        var extra = new NamespacedKey("historical-addon", "extra");
+        var originalFile = getDataFolder().toPath().getParent().resolve("native-portable-model-before.bin");
+        var repairedFile = getDataFolder().toPath().getParent().resolve("native-portable-model-after.bin");
+        ItemStack original;
+        if ("seed".equals(phase)) {
+            ItemStack token = new ItemStack(Material.NETHERITE_SWORD);
+            token.editMeta(meta -> {
+                var model = meta.getCustomModelDataComponent();
+                model.setFloats(List.of(2305143F, 19.25F));
+                model.setFlags(List.of(true, false));
+                model.setStrings(List.of("historical-tail"));
+                model.setColors(List.of(Color.RED));
+                meta.setCustomModelDataComponent(model);
+                meta.getPersistentDataContainer().set(extra, PersistentDataType.STRING, "inner-owner");
+            });
+            require(token.getItemMeta().getCustomModelDataComponent().getFloats()
+                .equals(List.of(2305143F, 19.25F)), "Native portable model seed lost floats");
+            original = new ItemStack(Material.CHEST);
+            original.editMeta(meta -> {
+                var root = meta.getPersistentDataContainer();
+                var payload = root.getAdapterContext().newPersistentDataContainer();
+                payload.set(oldItem, DataType.ITEM_STACK, token);
+                payload.set(amount, PersistentDataType.INTEGER, 17);
+                payload.set(limit, PersistentDataType.LONG, 9_000_000_009L);
+                payload.set(voidKey, PersistentDataType.BYTE, (byte) 1);
+                payload.set(extra, PersistentDataType.INTEGER_ARRAY, new int[]{7, 9, 0});
+                root.set(legacy, PersistentDataType.TAG_CONTAINER, payload);
+                root.set(extra, PersistentDataType.STRING, "outer-owner");
+            });
+        } else if ("verify".equals(phase)) {
+            original = ItemStack.deserializeBytes(Files.readAllBytes(originalFile));
+        } else {
+            throw new AssertionError("Unknown portable model test phase");
+        }
+        var ownerKeys = List.of(current, current, legacy);
+        var itemKeys = List.of(itemKey, oldItem);
+        Class<?> type = Class.forName("io.github.sefiraat.networks.utils.datatypes.PortableQuantumTextureRefresh");
+        Method prepare = type.getDeclaredMethod("prepare", ItemStack.class, List.class, List.class, UnaryOperator.class);
+        prepare.setAccessible(true);
+        byte[] beforeBytes = original.serializeAsBytes();
+        UnaryOperator<ItemStack> update = item -> {
+            var meta = item.getItemMeta();
+            var model = meta.getCustomModelDataComponent();
+            require(model.getFloats().equals(List.of(2305143F, 19.25F))
+                    || model.getFloats().equals(List.of(2302210F, 19.25F)),
+                "Portable ITEM_STACK codec or clone dropped the historical model");
+            model.setFloats(List.of(2302210F, 19.25F));
+            meta.setCustomModelDataComponent(model);
+            require(item.setItemMeta(meta), "Native portable template refused the model");
+            return item;
+        };
+        Object result = prepare.invoke(null, original, ownerKeys, itemKeys, update);
+        Method status = result.getClass().getDeclaredMethod("status");
+        Method candidate = result.getClass().getDeclaredMethod("candidate");
+        status.setAccessible(true);
+        candidate.setAccessible(true);
+        require("READY".equals(status.invoke(result).toString()),
+            "Native historical portable migration did not prepare: " + status.invoke(result));
+        ItemStack repaired = (ItemStack) candidate.invoke(result);
+        require(repaired != null && repaired.getAmount() == original.getAmount()
+                && Arrays.equals(beforeBytes, original.serializeAsBytes()),
+            "Portable preparation changed the original or its outer quantity");
+        var root = repaired.getItemMeta().getPersistentDataContainer();
+        require(!root.has(current) && "outer-owner".equals(root.get(extra, PersistentDataType.STRING)),
+            "Portable preparation changed owner alias or foreign outer metadata");
+        var payload = root.get(legacy, PersistentDataType.TAG_CONTAINER);
+        require(payload != null && !payload.has(itemKey)
+                && Integer.valueOf(17).equals(payload.get(amount, PersistentDataType.INTEGER))
+                && Long.valueOf(9_000_000_009L).equals(payload.get(limit, PersistentDataType.LONG))
+                && Byte.valueOf((byte) 1).equals(payload.get(voidKey, PersistentDataType.BYTE))
+                && Arrays.equals(new int[]{7, 9, 0}, payload.get(extra, PersistentDataType.INTEGER_ARRAY)),
+            "Portable preparation changed typed ledger or unknown extension");
+        ItemStack token = payload.get(oldItem, DataType.ITEM_STACK);
+        require(token != null && token.getType() == Material.NETHERITE_SWORD && token.getAmount() == 1,
+            "Portable template material or quantity changed");
+        var model = token.getItemMeta().getCustomModelDataComponent();
+        require(model.getFloats().equals(List.of(2302210F, 19.25F))
+                && model.getFlags().equals(List.of(true, false))
+                && model.getStrings().equals(List.of("historical-tail"))
+                && model.getColors().equals(List.of(Color.RED))
+                && "inner-owner".equals(token.getItemMeta().getPersistentDataContainer()
+                    .get(extra, PersistentDataType.STRING)),
+            "Portable template lost protected model lanes or PDC");
+        Object again = prepare.invoke(null, repaired, ownerKeys, itemKeys, update);
+        require("NO_CHANGE".equals(status.invoke(again).toString()), "Portable migration is not idempotent");
+        Object refused = prepare.invoke(null, original, ownerKeys, itemKeys,
+            (UnaryOperator<ItemStack>) item -> {
+                item.setAmount(2);
+                return item;
+            });
+        require("DEFERRED".equals(status.invoke(refused).toString())
+                && Arrays.equals(beforeBytes, original.serializeAsBytes()),
+            "Portable migration accepted a quantity change");
+        if ("seed".equals(phase)) {
+            Files.write(originalFile, beforeBytes);
+            Files.write(repairedFile, repaired.serializeAsBytes());
+        } else {
+            ItemStack persisted = ItemStack.deserializeBytes(Files.readAllBytes(repairedFile));
+            var persistedPayload = persisted.getItemMeta().getPersistentDataContainer()
+                .get(legacy, PersistentDataType.TAG_CONTAINER);
+            require(persisted.equals(repaired) && persistedPayload != null
+                    && Arrays.equals(payload.serializeToBytes(), persistedPayload.serializeToBytes()),
+                "Portable repaired data differed after a separate JVM restart");
+            Object persistedNoOp = prepare.invoke(null, persisted, ownerKeys, itemKeys, update);
+            require("NO_CHANGE".equals(status.invoke(persistedNoOp).toString()),
+                "Persisted portable model was not recognized after restart");
+        }
+        getLogger().info("NATIVE PORTABLE QUANTUM MODEL REFRESH PASS phase=" + phase
+            + " legacyAliases=true typedLedger=true allModelLanes=true originalUnchanged=true");
+    }
+
     /**
      * Real native Paper identity control: same trusted Slimefun ID, same owner
      * and ledger PDC, but an older nested Adventure display-name shape.
@@ -807,7 +934,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
         return item;
     }
 
-    private void seed() {
+    private void seed() throws Exception {
         final Location location = location();
         final Block block = location.getBlock();
         location.getWorld().getChunkAt(location).load();
@@ -826,6 +953,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
         NetworkQuantumStorage.getCaches().put(location, cache);
         NetworkQuantumStorage.updateDisplayItem(menu, cache);
         NetworkQuantumStorage.syncBlock(location, cache);
+        verifyBulkAdmission(location, cache, template);
         menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.EMERALD, OUTPUT));
         menu.markDirty();
 
@@ -834,10 +962,45 @@ public final class QuantumRestartProbe extends JavaPlugin {
         require(menu.getItemInSlot(NetworkQuantumStorage.ITEM_SLOT) != null,
             "Stored template display was missing before save");
 
+        // A second independent registered storage in the same chunk retains
+        // its long quantity through shutdown; the 22-unit break fixture above
+        // remains unchanged and continues to test ordinary break conservation.
+        final Location longLocation = longLocation();
+        final NetworkQuantumStorage longStorage = NetworkSlimefunItems.NETWORK_QUANTUM_STORAGE_14;
+        require(longStorage.getMaxAmount() >= LONG_COUNT + 1L
+                && longStorage.getMaxAmount() <= NetworkQuantumStorage.MAX_AMOUNT,
+            "Tier-14 capacity must accommodate the long restart fixture");
+        longLocation.getBlock().setType(longStorage.getItem().getType());
+        final var longData = controller.createBlock(longLocation, longStorage.getId());
+        final BlockMenu longMenu = StorageCacheUtils.getMenu(longLocation);
+        require(longMenu != null, "Tier-14 registered menu missing");
+        final ItemStack longTemplate = sample();
+        final byte[] longBytes = longTemplate.serializeAsBytes();
+        final QuantumCache longCache = new QuantumCache(longTemplate, COUNT,
+            longStorage.getMaxAmount(), false, longStorage.supportsCustomMaxAmount());
+        NetworkQuantumStorage.getCaches().put(longLocation, longCache);
+        NetworkQuantumStorage.updateDisplayItem(longMenu, longCache);
+        NetworkQuantumStorage.syncBlock(longLocation, longCache);
+        require(NetworkQuantumStorage.tryInputAmount(longLocation, longTemplate,
+                LONG_COUNT - COUNT, longCache, true) == 0L,
+            "Real tier-14 long admission rejected");
+        require(longCache.getAmountLong() == LONG_COUNT
+                && Long.toString(LONG_COUNT).equals(longData.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Tier-14 long count did not reach the real block data");
+        require(Arrays.equals(longBytes, longCache.getItemStack().serializeAsBytes()),
+            "Tier-14 long admission mutated template bytes");
+        longMenu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT,
+            new ItemStack(Material.EMERALD, LONG_OUTPUT));
+        longMenu.markDirty();
+        Files.write(longTemplateFile(), longBytes, StandardOpenOption.CREATE_NEW);
+        getLogger().info("NATIVE QUANTUM LONG RESTART PASS phase=seed stored=" + LONG_COUNT
+            + " tier=14 exactTemplate=true output=" + LONG_OUTPUT);
+        final var longSave = controller.saveBlockInventoryAsync(longData);
+
         // The acknowledgement-aware save future finishes only after its inventory
         // write batch has crossed the database queue boundary. Block KV writes and
         // world chunks are flushed by Slimefun/server's normal shutdown below.
-        controller.saveBlockInventoryAsync(data).whenComplete((ignored, error) -> {
+        controller.saveBlockInventoryAsync(data).thenCombine(longSave, (first, second) -> null).whenComplete((ignored, error) -> {
             try {
                 Bukkit.getScheduler().runTask(this, () -> {
                     if (error != null) {
@@ -858,6 +1021,57 @@ public final class QuantumRestartProbe extends JavaPlugin {
         });
     }
 
+    /** Exercise the real registered storage before saving the original restart fixture. */
+    private void verifyBulkAdmission(Location location, QuantumCache cache, ItemStack template) {
+        final var data = StorageCacheUtils.getBlock(location);
+        require(data != null && data.isDataLoaded(), "Bulk fixture data must be loaded");
+        final byte[] original = template.serializeAsBytes();
+        final long big = 1_374_252_095_126_592L;
+        final QuantumCache stale = new QuantumCache(template, COUNT, Long.MAX_VALUE, false, false);
+        require(NetworkQuantumStorage.tryInputAmount(location, template, big, stale, true) == big,
+            "Stale cache accepted a bulk offer");
+        require(stale.getAmountLong() == COUNT, "Stale cache mutated");
+        require(NetworkQuantumStorage.tryInputAmount(location, template, big, cache, true) == big,
+            "Undersized storage accepted an exact bulk offer");
+        require(cache.getAmountLong() == COUNT, "Exact rejection changed cache amount");
+        require(NetworkQuantumStorage.tryInputAmount(location, template, big, cache, false)
+            == big - (64L - COUNT), "Partial bulk receipt mismatch");
+        require(cache.getAmountLong() == 64L && "64".equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Partial bulk sync mismatch");
+        cache.setLimit(Long.MAX_VALUE);
+        require(NetworkQuantumStorage.tryInputAmount(location, new ItemStack(Material.DIRT), big, cache, true)
+            == big, "Mismatched template accepted bulk output");
+        require(cache.getAmountLong() == 64L, "Mismatched bulk changed cache");
+        require(NetworkQuantumStorage.tryInputAmount(location, template, big, cache, true) == 0L,
+            "Long exact bulk deposit rejected");
+        require(cache.getAmountLong() == 64L + big
+            && Long.toString(64L + big).equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Long bulk deposit or sync truncated");
+        cache.setAmount(Long.MAX_VALUE - 2L);
+        NetworkQuantumStorage.syncBlock(location, cache);
+        require(NetworkQuantumStorage.tryInputAmount(location, template, 3L, cache, true) == 3L,
+            "Overflowing non-void bulk exact offer accepted");
+        require(cache.getAmountLong() == Long.MAX_VALUE - 2L, "Overflow refusal changed amount");
+        cache.setVoidExcess(true);
+        require(NetworkQuantumStorage.tryInputAmount(location, template, Long.MAX_VALUE, cache, true) == 0L,
+            "Configured void bulk offer rejected");
+        require(cache.getAmountLong() == Long.MAX_VALUE
+            && Long.toString(Long.MAX_VALUE).equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Bulk void mode overflowed");
+        require(Arrays.equals(original, template.serializeAsBytes()), "Bulk mutated input template bytes");
+        require(Arrays.equals(original, cache.getItemStack().serializeAsBytes()), "Bulk mutated stored template bytes");
+
+        // Restore only the disposable fixture to the existing restart contract;
+        // this is not a production rollback or long-count restart assertion.
+        cache.setVoidExcess(false);
+        cache.setAmount(COUNT);
+        cache.setLimit(64L);
+        NetworkQuantumStorage.syncBlock(location, cache);
+        require(Long.toString(COUNT).equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Original restart fixture amount not restored");
+        getLogger().info("NATIVE QUANTUM LONG BULK PASS: partial/exact/stale/mismatch/void/native bytes");
+    }
+
     private void verifyAfterRestart() {
         final Location location = location();
         location.getWorld().getChunkAt(location).load();
@@ -876,8 +1090,12 @@ public final class QuantumRestartProbe extends JavaPlugin {
                     try {
                         final var data = StorageCacheUtils.getBlock(location);
                         final BlockMenu menu = StorageCacheUtils.getMenu(location);
-                        if (data != null && data.isDataLoaded() && menu != null) {
+                        final var longData = StorageCacheUtils.getBlock(longLocation());
+                        final BlockMenu longMenu = StorageCacheUtils.getMenu(longLocation());
+                        if (data != null && data.isDataLoaded() && menu != null
+                                && longData != null && longData.isDataLoaded() && longMenu != null) {
                             cancel();
+                            verifyLongStorageAfterRestart(longMenu);
                             verifyPhysicalStoredBlock(location, menu);
                         } else if (++checks >= 160) {
                             cancel();
@@ -890,6 +1108,67 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 }
             }.runTaskTimer(this, 1L, 5L));
         });
+    }
+
+    private Location longLocation() {
+        return location().add(8, 0, 0);
+    }
+
+    private Path longTemplateFile() {
+        return getDataFolder().toPath().getParent().resolve("native-quantum-long-template.bin");
+    }
+
+    private void verifyLongStorageAfterRestart(BlockMenu menu) throws Exception {
+        final Location location = longLocation();
+        final NetworkQuantumStorage storage = NetworkSlimefunItems.NETWORK_QUANTUM_STORAGE_14;
+        final var data = StorageCacheUtils.getBlock(location);
+        require(data != null && data.isDataLoaded() && storage.getId().equals(data.getSfId()),
+            "Tier-14 record vanished or changed ID");
+        require(location.getBlock().getType() == storage.getItem().getType(),
+            "Tier-14 physical block did not survive restart");
+        require(Long.toString(LONG_COUNT).equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Persisted tier-14 long quantity was lost or truncated");
+        require("false".equals(data.getData(NetworkQuantumStorage.BS_VOID)),
+            "Tier-14 void setting changed across restart");
+        final ItemStack output = menu.getItemInSlot(NetworkQuantumStorage.OUTPUT_SLOT);
+        require(output != null && output.getType() == Material.EMERALD
+                && output.getAmount() == LONG_OUTPUT, "Tier-14 output slot changed across restart");
+
+        final byte[] expected = Files.readAllBytes(longTemplateFile());
+        require(expected.length > 0 && expected.length <= 1_048_576,
+            "Missing or invalid long template seed bytes");
+        // Force production rehydration from the actual saved block/menu, even
+        // if an early tick already populated the new process's cache.
+        QuantumCacheLifecycle.retireCurrent(NetworkQuantumStorage.getCaches(), location, ignored -> {});
+        final Method initialize = NetworkQuantumStorage.class.getDeclaredMethod(
+            "initializeCache", BlockMenu.class);
+        initialize.setAccessible(true);
+        final QuantumCache recovered;
+        synchronized (QuantumCacheLifecycle.initializationLock(location)) {
+            recovered = (QuantumCache) initialize.invoke(storage, menu);
+        }
+        require(recovered != null && recovered.getAmountLong() == LONG_COUNT
+                && recovered.getLimitLong() == storage.getMaxAmount() && !recovered.isVoidExcess(),
+            "Tier-14 cold cache lost long amount, limit or void mode");
+        require(recovered.getItemStack() != null
+                && Arrays.equals(expected, recovered.getItemStack().serializeAsBytes()),
+            "Tier-14 cold cache changed the original native template bytes");
+        final ItemStack prototype = ItemStack.deserializeBytes(expected);
+        require(NetworkQuantumStorage.tryInputAmount(location, prototype, 1L, recovered, true) == 0L
+                && recovered.getAmountLong() == LONG_COUNT + 1L
+                && Long.toString(LONG_COUNT + 1L).equals(data.getData(NetworkQuantumStorage.BS_AMOUNT)),
+            "Recovered tier-14 storage could not accept a further exact unit");
+        require(Arrays.equals(expected, recovered.getItemStack().serializeAsBytes())
+                && Arrays.equals(expected, prototype.serializeAsBytes())
+                && Arrays.equals(expected, Files.readAllBytes(longTemplateFile())),
+            "Post-restart admission modified the native template or seed evidence");
+        require(output.equals(menu.getItemInSlot(NetworkQuantumStorage.OUTPUT_SLOT)),
+            "Post-restart admission changed the unrelated output slot");
+        getLogger().info("NATIVE QUANTUM LONG RESTART PASS phase=verify stored=" + LONG_COUNT
+            + " tier=14 exactTemplate=true output=" + LONG_OUTPUT
+            + " next=" + (LONG_COUNT + 1L) + " coldCache=true");
+        // Keep the recovered tier-14 fixture in the disposable world as
+        // evidence. The original 22-unit fixture still exercises real break.
     }
 
     @SuppressWarnings("deprecation")

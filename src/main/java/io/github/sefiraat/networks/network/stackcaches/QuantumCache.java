@@ -6,7 +6,6 @@ import net.kyori.adventure.text.Component;
 import io.github.sefiraat.networks.utils.DisplayNameUtils;
 import io.github.sefiraat.networks.utils.StackUtils;
 import lombok.Getter;
-import lombok.Setter;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.jetbrains.annotations.NotNull;
@@ -25,9 +24,12 @@ public class QuantumCache extends ItemStackCache {
     private volatile long limit;
     private volatile long amount;
 
-    @Setter
     @Getter
     private volatile boolean voidExcess;
+
+    public synchronized void setVoidExcess(boolean voidExcess) {
+        this.voidExcess = voidExcess;
+    }
 
     public QuantumCache(
         @Nullable ItemStack storedItem,
@@ -114,6 +116,20 @@ public class QuantumCache extends ItemStackCache {
             return incoming.getAmount();
         }
         return increaseAmount(incoming.getAmount());
+    }
+
+    /**
+     * Accept a long-sized offer against the live assigned template in one
+     * cache operation. The template is never modified. Exact admission
+     * rejects a non-void offer that cannot fit in full.
+     */
+    public synchronized long increaseMatchingAmountLong(@NotNull ItemStack template, long incoming, boolean exact) {
+        if (incoming <= 0L) return 0L;
+        if (!StackUtils.itemsMatch(this, template)) return incoming;
+        final QuantumBulkAdmission.Plan plan = QuantumBulkAdmission.plan(
+            this.amount, this.limit, incoming, this.voidExcess, exact);
+        this.amount = plan.stored();
+        return plan.remainder();
     }
 
     /**

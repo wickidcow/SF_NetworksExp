@@ -10,6 +10,8 @@ import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.core.services.LocalizationService;
 import com.ytdd9527.networksexpansion.setup.SetupUtil;
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerMaintenanceCoordinator;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerStartupGeneration;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import com.ytdd9527.networksexpansion.utils.databases.QueryQueue;
 import io.github.sefiraat.networks.commands.NetworksMain;
@@ -47,12 +49,16 @@ import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 
 public class Networks extends JavaPlugin implements SlimefunAddon {
 
     private static final String DEFAULT_LANGUAGE = "en-US";
     private static Networks instance;
+    // Fresh per plugin startup: old callbacks retain a retired generation, never
+    // authority from a future reload or a maintenance-only boot.
+    private static volatile DrawerStartupGeneration drawerStartupGeneration;
 
     @Getter
     private static DataSource dataSource;
@@ -74,7 +80,9 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
     private LocalizationService localizationService;
     private long slimefunTickCount;
     private boolean startupComplete;
+    private boolean ordinaryStartupSelected;
     private String startupStage = "not started";
+    private DrawerMaintenanceCoordinator drawerMaintenance;
 
     public static ConfigManager getConfigManager() {
         return Networks.getInstance().configManager;
@@ -82,6 +90,33 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     public static Networks getInstance() {
         return Networks.instance;
+    }
+
+    /** Read-only expansion admission. Never resolve a chunk, Bukkit API or SQL from this check. */
+    public static boolean isDrawerRuntimeActive() {
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        return generation != null && generation.isRuntimeActive();
+    }
+
+    /** One ordinary database constructor per selected, current primary-thread startup. */
+    public static BooleanSupplier claimDrawerDatabaseStartup() throws SQLException {
+        Networks owner = instance;
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        if (owner == null || generation == null || !owner.ordinaryStartupSelected
+            || !Bukkit.isPrimaryThread() || !owner.isEnabled()
+            || Bukkit.getPluginManager().getPlugin("Networks") != owner
+            || !generation.claimOrdinaryDatabaseOpen()) {
+            throw new SQLException("Networks ordinary database startup permit unavailable");
+        }
+        return () -> instance == owner && drawerStartupGeneration == generation
+            && generation.isOrdinaryDatabaseOpening() && Bukkit.isPrimaryThread()
+            && owner.isEnabled() && Bukkit.getPluginManager().getPlugin("Networks") == owner;
+    }
+
+    /** Read-only identity of a maintenance-only boot, never a gameplay admission. */
+    public static boolean isDrawerMaintenanceOnly() {
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        return generation != null && generation.isMaintenanceCurrent();
     }
 
     @NotNull
@@ -107,19 +142,19 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onEnable() {
+        DrawerStartupGeneration generation = new DrawerStartupGeneration();
+        drawerStartupGeneration = generation;
         getLogger().info("✦ 🔗 Loading Networks... ✦ | Maintained by wickidcow | Report issues: " + getBugTrackerURL());
         instance = this;
+        ID.beginStartup();
         startupComplete = false;
+        ordinaryStartupSelected = false;
         NetworksDoctor.resetRuntimeState();
         TransferAudit.reset();
 
         try {
-            startupStage = "loading configuration and language";
-            saveDefaultConfig();
+            // Inspect the saved policy before any configuration or language publication.
             LocalizationService.clearRuntimeCache();
-            loadLanguage();
-            superHead();
-
             startupStage = "checking Slimefun core and runtime compatibility";
             compatibilityReport = RuntimeCompatibility.inspect(this);
             logCompatibility(compatibilityReport);
@@ -130,6 +165,39 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 return;
             }
 
+             // Do not instantiate SupportedPluginManager before maintenance
+            // selection: its constructor schedules deferred integration tasks.
+            // A maintenance-only boot must not schedule *any* normal workers.
+            // A PENDING core numeric pass is not permission to launch normal
+            // drawers. Enter a separate maintenance-only startup that publishes
+            // sterile item definitions and retains its exclusive SQLite lease.
+            // An operator can request this mode for the *next restart* to run
+            // an initial /sf doctor rp sync/refresh without ordinary gameplay.
+            startupStage = "inspecting core Networks drawer maintenance checkpoint";
+            drawerMaintenance = DrawerMaintenanceCoordinator.enterIfNeeded(
+                this, generation, getConfig().getBoolean("database.doctor-maintenance-only", false),
+                () -> {
+                    loadLanguage(false);
+                    environmentCheck();
+                });
+            if (drawerMaintenance != null) {
+                startupStage = "maintenance-only";
+                getLogger().warning("Networks is running in drawer Doctor maintenance-only mode. "
+                    + "Ordinary gameplay, Cargo, menus, tickers and automatic saves remain OFF. "
+                    + "Run the confirmed Slimefun Doctor pass on the console. "
+                    + "After verification, stop the server, turn off database.doctor-maintenance-only "
+                    + "and restart before admitting players.");
+                return;
+            }
+
+            ordinaryStartupSelected = true;
+            startupStage = "loading configuration and language";
+            saveDefaultConfig();
+            loadLanguage(true);
+            // Compatibility inspection already loaded the pre-migration config.
+            // Read the normal-startup defaults/migrations after they are saved.
+            reloadConfig();
+            superHead();
             environmentCheck();
             getLogger().info(getLocalizationService().getString("messages.startup.loaded-language"));
             getLogger().info(getLocalizationService().getString("messages.startup.getting-config"));
@@ -142,6 +210,11 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             supportedPluginManager = new SupportedPluginManager();
 
             if (configManager.isNetworksExpansionEnabled()) {
+                startupStage = "preparing known Networks drawer item serialization";
+                DataSource.prepareTemplateCodec();
+                if (!generation.beginOrdinaryDatabaseStartup()) {
+                    throw new IllegalStateException("Networks cannot reserve its ordinary database startup");
+                }
                 startupStage = "starting the ordered drawer database worker";
                 getLogger().info(getLocalizationService().getString("messages.startup.creating-query-queue"));
                 queryQueue = new QueryQueue();
@@ -150,7 +223,9 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 startupStage = "opening CargoStorageUnits.db";
                 getLogger().info(getLocalizationService().getString("messages.startup.connecting-database"));
                 dataSource = new DataSource();
+                startupStage = "verifying ordered drawer amount recovery";
                 DataStorage.replayRecoveryJournal();
+                DataStorage.requireStartupRecoveryComplete(15_000L);
                 startAutoSave();
             } else {
                 getLogger().info(
@@ -191,6 +266,19 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
                 Keybinds.fetchScripts();
             }
 
+            // Never publish normal expansion callbacks while item definitions,
+            // private SQL hydration, integration setup or listeners are incomplete.
+            // A maintenance-only generation must be retired and restarted instead
+            // of promoting its old grant/lease to an ordinary runtime.
+            if (configManager.isNetworksExpansionEnabled()
+                && (dataSource == null || !dataSource.isDrawerRuntimeReady())) {
+                throw new IllegalStateException("Networks private drawer runtime is not ready");
+            }
+            boolean admitted = configManager.isNetworksExpansionEnabled()
+                ? generation.publishDatabaseRuntime() : generation.publishRuntime();
+            if (!admitted) {
+                throw new IllegalStateException("Networks startup generation cannot enter runtime");
+            }
             startupComplete = true;
             startupStage = "complete";
             getLogger().info(getLocalizationService().getString("messages.startup.enabled-successfully"));
@@ -203,6 +291,21 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onDisable() {
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        // A failed or retired maintenance generation must not be mistaken for
+        // an ordinary boot during shutdown.
+        boolean wasMaintenanceOnly = !ordinaryStartupSelected
+            || (generation != null && generation.isMaintenanceCurrent());
+        if (generation != null) generation.retireStopping();
+        DrawerMaintenanceCoordinator maintenance = drawerMaintenance;
+        if (maintenance != null) {
+            maintenance.stopAndClose();
+            drawerMaintenance = null;
+        }
+        // Seal new expansion-drawer events before ticker shutdown and before
+        // draining the query queue; already claimed writer receipts still settle.
+        DataSource owned = dataSource;
+        if (owned != null) owned.retireDrawerGameplayAdmission();
         LegacyDoctorBridge.unregister(this);
         NetworkObject.stopSharedTicker();
 
@@ -215,10 +318,10 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
             if (localizationService != null) {
                 getLogger().info(getLocalizationService().getString("messages.shutdown.saving-config"));
             }
-            if (configManager != null && configManager.isNetworksExpansionEnabled()) {
+            if (!wasMaintenanceOnly && configManager != null && configManager.isNetworksExpansionEnabled()) {
                 ID.saveId();
             }
-            if (configManager != null) {
+            if (!wasMaintenanceOnly && configManager != null) {
                 configManager.saveAll();
             }
         } catch (Throwable throwable) {
@@ -288,6 +391,7 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         }
         startupComplete = false;
         startupStage = "disabled";
+        ordinaryStartupSelected = false;
         listenerManager = null;
         supportedPluginManager = null;
         configManager = null;
@@ -299,9 +403,14 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         NetworksDoctor.resetRuntimeState();
         TransferAudit.reset();
         instance = null;
+        drawerStartupGeneration = null;
     }
 
     private void failStartup(@NotNull Throwable throwable) {
+        DrawerStartupGeneration generation = drawerStartupGeneration;
+        if (generation != null) generation.retireFailed();
+        DataSource owned = dataSource;
+        if (owned != null) owned.retireDrawerGameplayAdmission();
         getLogger().log(
             Level.SEVERE,
             "Networks failed during " + startupStage + ". The plugin is disabling and will preserve existing world/data formats.",
@@ -309,15 +418,18 @@ public class Networks extends JavaPlugin implements SlimefunAddon {
         getServer().getPluginManager().disablePlugin(this);
     }
 
-    private void loadLanguage() {
+    private void loadLanguage(boolean writable) {
         getLogger().info("Loading language");
-        configManager = new ConfigManager();
-        localizationService = new LocalizationService(this);
+        configManager = new ConfigManager(writable);
+        localizationService = new LocalizationService(this, "lang", writable);
         String language = configManager.getLanguage();
         try {
             localizationService.addLanguage(language);
             getLogger().info("Language " + language + " loaded successfully.");
         } catch (ClassCastException | IllegalArgumentException | YAMLException exception) {
+            if (!writable) {
+                throw new IllegalStateException("Cannot read maintenance language without modifying it", exception);
+            }
             getLogger().log(Level.WARNING, "Failed to load language " + language, exception);
         }
 

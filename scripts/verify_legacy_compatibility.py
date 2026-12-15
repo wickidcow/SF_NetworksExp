@@ -239,14 +239,14 @@ require("extends RecipeChoice.ExactChoice" not in simple_recipe_choice,
         "SimpleRecipeChoice still extends final RecipeChoice.ExactChoice")
 require("implements RecipeChoice" in simple_recipe_choice, "SimpleRecipeChoice no longer implements RecipeChoice")
 # Public release metadata must move as one unit so JAR/plugin/workflow versions cannot drift.
-require(public_version == "1.0.70", "stable release version must be 1.0.70")
-require('version = "1.0.70"' in build, "stable Gradle version must be 1.0.70")
-require('VERSION: "1.0.70"' in build_workflow
-        and 'OUTPUT_NAME: "SF_Networks1.0.70.jar"' in build_workflow,
-        "stable workflow version/JAR name must be 1.0.70")
-require('VERSION: "1.0.70"' in compatibility_workflow
-        and 'OUTPUT_NAME: "SF_Networks1.0.70.jar"' in compatibility_workflow,
-        "stable compatibility version/JAR name must be 1.0.70")
+require(public_version == "1.0.71", "stable release version must be 1.0.71")
+require('version = "1.0.71"' in build, "stable Gradle version must be 1.0.71")
+require('VERSION: "1.0.71"' in build_workflow
+        and 'OUTPUT_NAME: "SF_Networks1.0.71.jar"' in build_workflow,
+        "stable workflow version/JAR name must be 1.0.71")
+require('VERSION: "1.0.71"' in compatibility_workflow
+        and 'OUTPUT_NAME: "SF_Networks1.0.71.jar"' in compatibility_workflow,
+        "stable compatibility version/JAR name must be 1.0.71")
 require("!contains(env.VERSION, '-rc')" in build_workflow,
         "RC builds must never publish a release even on manual/tag events")
 release_definition = yaml.safe_load(build_workflow)
@@ -497,7 +497,49 @@ require("Networks-Database-Worker" in query_queue, "single database worker is mi
 require("isWorkerRunning" in query_queue and "shutdown(long timeoutMillis)" in query_queue,
         "bounded database shutdown diagnostics are missing")
 require("CREATE UNIQUE INDEX IF NOT EXISTS" in data_source, "drawer uniqueness migration is missing")
-require("GROUP BY ContainerID, ItemID" in data_source, "duplicate drawer row merge is missing")
+drawer_stock_fold = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerLegacyStockFold.java")
+drawer_startup_transaction = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerStartupTransaction.java")
+drawer_runtime_transaction = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerRuntimeTransaction.java")
+drawer_startup_observation = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerTextureStartupObservation.java")
+drawer_core_bridge = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerTextureCoreBridge.java")
+require("DrawerTextureCoreBridge.requireOrdinaryStartup(Networks.getInstance())" in data_source
+        and data_source.index("DrawerDatabaseLease.acquire(dataPath)") < data_source.index("DrawerTextureStartupGuard.requireClear(dataPath)") < data_source.index("startupObservation.verify();") < data_source.index("DatabaseBackupManager.createStartupBackup(dataPath")
+        and data_source.index("startupObservation.verify();") < data_source.index("DriverManager.getConnection(")
+        and 'Status.PENDING : Status.UNAVAILABLE' in drawer_startup_observation
+        and 'status != DrawerTextureStartupObservation.Status.NO_PENDING_CHECKPOINT' in drawer_core_bridge,
+        "drawer startup must establish core observation under owner lease before database mutation; legacy false is unavailable")
+drawer_generation_source = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerStartupGeneration.java")
+drawer_boot_source = read("src/main/java/io/github/sefiraat/networks/Networks.java")
+require("this(productionStartupObservation());" in data_source
+        and "Networks.claimDrawerDatabaseStartup()" in data_source
+        and data_source.index("Networks.claimDrawerDatabaseStartup()") < data_source.index("connect(java.util.Objects.requireNonNull(startupObservation))")
+        and data_source.count("!current.getAsBoolean()") >= 2
+        and drawer_boot_source.index("generation.beginOrdinaryDatabaseStartup()") < drawer_boot_source.index("queryQueue.startThread()") < drawer_boot_source.index("dataSource = new DataSource()")
+        and "generation.claimOrdinaryDatabaseOpen()" in drawer_boot_source
+        and "drawerStartupGeneration == generation" in drawer_boot_source
+        and "generation.publishDatabaseRuntime()" in drawer_boot_source
+        and "phase.compareAndSet(Phase.DATABASE_STARTING, Phase.DATABASE_OPENING)" in drawer_generation_source
+        and "phase.compareAndSet(Phase.DATABASE_OPENING, Phase.RUNTIME)" in drawer_generation_source,
+        "ordinary drawer startup must consume one current generation permit before filesystem access")
+drawer_template_persistence = read("src/main/java/com/ytdd9527/networksexpansion/utils/databases/DrawerTemplatePersistence.java")
+require("DrawerLegacyStockFold.fold(connection);" in data_source
+        and "DrawerLegacyStockFold.requireKnownSchema(connection);" in data_source
+        and "FROM main.ItemStored GROUP BY ContainerID, ItemID" in drawer_stock_fold
+        and "SUM(CAST(Amount AS INTEGER))" in drawer_stock_fold
+        and "requireKnownSchema(connection);" in drawer_stock_fold
+        and "pragma_foreign_key_list" in drawer_stock_fold
+        and "sqlite_temp_master" in drawer_stock_fold
+        and "actual + \" EXCEPT \" + expected" in drawer_stock_fold
+        and "expected + \" EXCEPT \" + actual" in drawer_stock_fold
+        and "(SELECT count(*) FROM temp.Networks_ItemStored_Merged)" in drawer_stock_fold,
+        "duplicate drawer row merge, owner/item conservation, or schema admission is missing")
+require("DrawerStartupTransaction.execute(connection, () -> {" in data_source
+        and "if (!connection.getAutoCommit())" in drawer_startup_transaction
+        and "connection.commit();" in drawer_startup_transaction
+        and "connection.rollback();" in drawer_startup_transaction
+        and "throw failure;" in drawer_startup_transaction
+        and "throw failure;\n        }\n        connection.setAutoCommit(true);" in drawer_startup_transaction,
+        "drawer startup transaction must not restore auto-commit after failure")
 require("ON CONFLICT(ContainerID, ItemID) DO UPDATE" in data_source, "atomic drawer UPSERT is missing")
 require("highestUsedId" in data_source, "database counter recovery is missing")
 require("readLegacyRecipe" in blueprint_type and "readCurrentRecipe" in blueprint_type,
@@ -1225,9 +1267,33 @@ require(config.get("database", {}).get("integrity-check") is True
 require("PRAGMA quick_check" in data_source
         and "DatabaseBackupManager.createStartupBackup" in data_source
         and "applyAmountChangesTransaction" in data_source
-        and "connection.commit()" in data_source
-        and "connection.rollback()" in data_source,
+        and "runtimeTransaction.execute(connection, () -> writeAmountChanges(changes));" in data_source
+        and "connection.commit();" in drawer_runtime_transaction
+        and "connection.rollback();" in drawer_runtime_transaction
+        and "quarantine(cause);" in drawer_runtime_transaction
+        and "runtimeTransaction::quarantine" in data_source
+        and "quarantine.accept(primary);" in drawer_template_persistence
+        and "runtimeTransaction.requireIdle(connection).prepareStatement(sql)" in data_source
+        and data_source.count("runtimeTransaction.requireIdle(connection).prepareStatement(sql)") == 5
+        and "quarantine(cause);" in drawer_runtime_transaction
+        and "if (isQuarantined())" in drawer_runtime_transaction,
         "transactional drawer persistence, integrity checking, or startup backup is missing")
+# Five direct runtime statements still require idle admission. The sixth path,
+# metadata mutation, now owns a verified transaction rather than a direct SQL update.
+metadata_dispatch = data_source.split("void updateContainer(", 1)[-1].split("\n    void addStoredItem(", 1)[0]
+metadata_transaction = drawer_runtime_transaction.split("void updateContainerMetadata(", 1)[-1].split("\n    void execute(", 1)[0]
+require("DrawerRuntimeTransaction.requireMetadataColumn(key);" in metadata_dispatch
+        and "runtimeTransaction.updateContainerMetadata(connection, id, key, value);" in metadata_dispatch
+        and ".prepareStatement(" not in metadata_dispatch
+        and "execute(connection, () -> {" in metadata_transaction
+        and '"main." + DataTables.CONTAINER' in metadata_transaction
+        and "statement.executeUpdate() != 1" in metadata_transaction
+        and "SELECT " in metadata_transaction
+        and "!rows.next() || !value.equals(rows.getString(1)) || rows.next()" in metadata_transaction
+        and "quarantine(cause);" in metadata_transaction
+        and "void execute(Connection connection, DrawerStartupTransaction.Work work) throws SQLException {\n"
+            "        requireIdle(connection);" in drawer_runtime_transaction,
+        "verified drawer metadata transaction or quarantine admission is missing")
 require("CargoStorageUnits.recovery.tsv" in recovery_journal
         and "ATOMIC_MOVE" in recovery_journal
         and "channel.force(true)" in recovery_journal

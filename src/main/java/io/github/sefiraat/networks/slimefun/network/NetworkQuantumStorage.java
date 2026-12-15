@@ -299,6 +299,48 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
         menu.replaceExistingItem(ITEM_SLOT, displayItem);
     }
 
+    /**
+     * Bounded long-quantity integration entry point for a caller already on
+     * the appropriate owner thread. Retains physical insertion matching,
+     * blacklist and nesting rules without fabricating huge ItemStacks or
+     * synchronizing once per Integer.MAX_VALUE-sized batch.
+     *
+     * Returns the unaccepted quantity. After an accepted mutation, an
+     * uncertain sync propagates to the caller. This is a cache receipt,
+     * NOT a durable database transaction.
+     */
+    public static long tryInputAmount(@NotNull Location location, @NotNull ItemStack template,
+                                      long offered, @NotNull QuantumCache cache, boolean exact) {
+        if (offered <= 0L) return 0L;
+        if (template.getType().isAir() || template.getAmount() <= 0
+            || StackUtils.isBlacklisted(template) || isNestedQuantumStorage(template)) {
+            return offered;
+        }
+        synchronized (cache) {
+            final SlimefunBlockData data = StorageCacheUtils.getBlock(location);
+            if (CACHES.get(location) != cache || data == null || !data.isDataLoaded()
+                || data.isPendingRemove()
+                || !(SlimefunItem.getById(data.getSfId()) instanceof NetworkQuantumStorage)
+                || cache.getItemStack() == null || isNestedQuantumStorage(cache.getItemStack())) {
+                return offered;
+            }
+            final long remainder = cache.increaseMatchingAmountLong(template, offered, exact);
+            if (remainder == offered) return offered;
+
+            if (CACHES.get(location) != cache || StorageCacheUtils.getBlock(location) != data
+                || !data.isDataLoaded() || data.isPendingRemove()) {
+                throw new IllegalStateException("Quantum storage changed after accepting bulk output");
+            }
+            syncBlock(location, cache);
+            if (CACHES.get(location) != cache || StorageCacheUtils.getBlock(location) != data
+                || !data.isDataLoaded() || data.isPendingRemove()
+                || !Long.toString(cache.getAmountLong()).equals(data.getData(BS_AMOUNT))) {
+                throw new IllegalStateException("Quantum bulk output cache receipt was not synchronized");
+            }
+            return remainder;
+        }
+    }
+
     public static void syncBlock(@NotNull Location location, @NotNull QuantumCache cache) {
         SlimefunBlockData blockData = StorageCacheUtils.getBlock(location);
         if (blockData == null) {

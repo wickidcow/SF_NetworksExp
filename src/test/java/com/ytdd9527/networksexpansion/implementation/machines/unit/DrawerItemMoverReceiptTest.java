@@ -9,6 +9,7 @@ import com.balugaq.netex.utils.Lang;
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
+import com.ytdd9527.networksexpansion.utils.databases.DrawerGameplayFixture;
 import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.managers.SupportedPluginManager;
 import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
@@ -88,6 +89,7 @@ class DrawerItemMoverReceiptTest {
         ConfigManager config = mock(ConfigManager.class);
         SupportedPluginManager supported = mock(SupportedPluginManager.class);
         networks.when(Networks::getInstance).thenReturn(plugin);
+        DrawerGameplayFixture.admit(networks);
         networks.when(Networks::getConfigManager).thenReturn(config);
         networks.when(Networks::getSupportedPluginManager).thenReturn(supported);
         integrations.when(SupportedPluginManager::getInstance).thenReturn(supported);

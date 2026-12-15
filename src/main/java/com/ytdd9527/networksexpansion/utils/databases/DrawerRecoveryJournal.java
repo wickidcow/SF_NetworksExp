@@ -105,6 +105,32 @@ public final class DrawerRecoveryJournal {
         write(journal, remaining);
     }
 
+    /** Startup holds the database lease; refuse changed or ambiguous historical intent. */
+    static synchronized void requireExactStartupReplay(
+        Path journal, Map<Integer, ? extends Map<Integer, Integer>> expected
+    ) throws IOException {
+        DrawerAmountStartupGate.requireSafePaths(journal);
+        Map<Key, Integer> flattened = new LinkedHashMap<>();
+        flattenInto(flattened, expected);
+        if (flattened.isEmpty() || !flattened.equals(read(journal))) {
+            throw new IOException("Networks startup amount receipt changed; preserve the original evidence");
+        }
+    }
+
+    /** Called only after the startup SQL readback and durable checkpoint succeeded. */
+    static synchronized void retireStartupReplay(
+        Path journal, Map<Integer, ? extends Map<Integer, Integer>> expected
+    ) throws IOException {
+        requireExactStartupReplay(journal, expected);
+        // No rewriting, no deletion of an unexpected temporary publication tail.
+        Files.delete(journal);
+        try (FileChannel directory = FileChannel.open(journal.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
+            directory.force(true);
+        } catch (IOException | UnsupportedOperationException ignored) {
+            // Directory fsync is best-effort on platforms that cannot open directory channels.
+        }
+    }
+
     public static synchronized int count(@NotNull Path journal) throws IOException {
         return read(journal).size();
     }

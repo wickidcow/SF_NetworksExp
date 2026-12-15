@@ -1,0 +1,108 @@
+package com.ytdd9527.networksexpansion.utils.databases;
+
+import java.util.List;
+import org.bukkit.Color;
+import org.bukkit.Material;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.components.CustomModelDataComponent;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** Tests the rejection logic, not native serialization or the Bukkit matcher. */
+class DrawerTextureCandidateReviewTest {
+    private static final class Fixture {
+        final ItemStack before = mock(ItemStack.class);
+        final ItemStack after = mock(ItemStack.class);
+        final ItemStack restored = mock(ItemStack.class);
+        final ItemMeta oldMeta = mock(ItemMeta.class);
+        final ItemMeta newMeta = mock(ItemMeta.class);
+        final CustomModelDataComponent oldModel = mock(CustomModelDataComponent.class);
+        final CustomModelDataComponent newModel = mock(CustomModelDataComponent.class);
+
+        Fixture() {
+            when(before.getType()).thenReturn(Material.IRON_INGOT);
+            when(after.getType()).thenReturn(Material.IRON_INGOT);
+            when(before.getAmount()).thenReturn(17);
+            when(after.getAmount()).thenReturn(17);
+            when(before.hasItemMeta()).thenReturn(true);
+            when(after.hasItemMeta()).thenReturn(true);
+            when(before.getItemMeta()).thenReturn(oldMeta);
+            when(after.getItemMeta()).thenReturn(newMeta);
+            when(oldMeta.hasCustomModelDataComponent()).thenReturn(true);
+            when(oldMeta.getCustomModelDataComponent()).thenReturn(oldModel);
+            when(newMeta.getCustomModelDataComponent()).thenReturn(newModel);
+            when(oldModel.getFloats()).thenReturn(List.of(0F, 7F));
+            when(newModel.getFloats()).thenReturn(List.of(2200080F, 7F));
+            when(oldModel.getFlags()).thenReturn(List.of(true));
+            when(newModel.getFlags()).thenReturn(List.of(true));
+            when(oldModel.getStrings()).thenReturn(List.of("variant"));
+            when(newModel.getStrings()).thenReturn(List.of("variant"));
+            when(oldModel.getColors()).thenReturn(List.of(Color.fromRGB(0x123456)));
+            when(newModel.getColors()).thenReturn(List.of(Color.fromRGB(0x123456)));
+            when(after.clone()).thenReturn(restored);
+            when(restored.setItemMeta(newMeta)).thenReturn(true);
+            when(before.serializeAsBytes()).thenReturn(new byte[]{1, 2, 3});
+            when(restored.serializeAsBytes()).thenReturn(new byte[]{1, 2, 3});
+        }
+
+        boolean accepted() { return DrawerTextureCandidateReview.sameExceptFirstModel(before, after); }
+    }
+
+    @Test void checksFullRevertedBytesAndOriginalComponent() {
+        var f = new Fixture();
+        assertTrue(f.accepted());
+        verify(f.newMeta).setCustomModelDataComponent(f.oldModel);
+        when(f.restored.serializeAsBytes()).thenReturn(new byte[]{1, 2, 4});
+        assertFalse(f.accepted());
+    }
+
+    @Test void absentComponentMustBeRestoredAsAbsent() {
+        var f = new Fixture();
+        when(f.oldMeta.hasCustomModelDataComponent()).thenReturn(false);
+        when(f.oldModel.getFloats()).thenReturn(List.of());
+        when(f.newModel.getFloats()).thenReturn(List.of(2200080F));
+        when(f.oldModel.getFlags()).thenReturn(List.of());
+        when(f.newModel.getFlags()).thenReturn(List.of());
+        when(f.oldModel.getStrings()).thenReturn(List.of());
+        when(f.newModel.getStrings()).thenReturn(List.of());
+        when(f.oldModel.getColors()).thenReturn(List.of());
+        when(f.newModel.getColors()).thenReturn(List.of());
+        assertTrue(f.accepted());
+        verify(f.newMeta).setCustomModelDataComponent(null);
+    }
+
+    @Test void rejectsChangedAmountMaterialAndMetadataPublicationFailure() {
+        var f = new Fixture();
+        when(f.after.getAmount()).thenReturn(16);
+        assertFalse(f.accepted());
+        when(f.after.getAmount()).thenReturn(17);
+        when(f.after.getType()).thenReturn(Material.GOLD_INGOT);
+        assertFalse(f.accepted());
+        when(f.after.getType()).thenReturn(Material.IRON_INGOT);
+        when(f.restored.setItemMeta(f.newMeta)).thenReturn(false);
+        assertFalse(f.accepted());
+    }
+
+    @Test void rejectsInvalidOrUnchangedModelAndOtherComponentLanes() {
+        var f = new Fixture();
+        for (var floats : List.of(List.<Float>of(), List.of(Float.NaN, 7F), List.of(0F, 7F),
+                List.of(2200080F, 8F), List.of(2200080F))) {
+            when(f.newModel.getFloats()).thenReturn(floats);
+            assertFalse(f.accepted());
+        }
+        when(f.newModel.getFloats()).thenReturn(List.of(2200080F, 7F));
+        when(f.newModel.getFlags()).thenReturn(List.of(false));
+        assertFalse(f.accepted());
+        when(f.newModel.getFlags()).thenReturn(List.of(true));
+        when(f.newModel.getStrings()).thenReturn(List.of("foreign"));
+        assertFalse(f.accepted());
+        when(f.newModel.getStrings()).thenReturn(List.of("variant"));
+        when(f.newModel.getColors()).thenReturn(List.of(Color.fromRGB(0x654321)));
+        assertFalse(f.accepted());
+    }
+}

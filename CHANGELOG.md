@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.71 — bounded bulk Quantum Storage admission
+
+- Introduce opt-in long-quantity admission for large producer batches with one bounded cache mutation and a final synchronization receipt. Preserve existing integer callers, configured void behavior, storage identities and serialized quantities.
+- Reject stale, unloaded, pending-removal or mismatched destinations before mutation. Propagate uncertain write failures rather than claiming a clean refusal.
+- Add native large-balance restart conservation in a real registered Tier 14 Quantum Storage, including cold-cache initialization, exact item metadata, unrelated inventory contents and the next deposit.
+- Qualify MagicExpansion's optional bulk consumer independently; preserve compatibility with older APIs. Prior candidate evidence is not a release receipt, and operation counts are not measured TPS gains.
+
+A distinct version is required for immutable publication. Retain the Java 21 target, strict compatibility and all native gates; require new exact-source and paired validation before release adoption. Existing v1.0.70 stays unchanged.
+
 ## 1.0.70 — newer Paper test API compatibility
 
 - Repair the deliberately malformed metadata API test fixture so it still verifies rejection without declaring an incompatible override of Paper 26.3's real `ItemMeta` method. Preserve the production bridge and its refusal to fall back to the legacy reader for an invalid modern return type.

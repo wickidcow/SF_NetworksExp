@@ -108,7 +108,7 @@ class DrawerTemplateRegistrationTest {
             });
         queue = new QueryQueue();
         field(Networks.class, "queryQueue").set(null, queue);
-        source = new DataSource();
+        source = new DataSource(() -> { });
         field(Networks.class, "dataSource").set(null, source);
         queue.startThread();
         assertTrue(queue.awaitDrained(5_000));
@@ -376,6 +376,638 @@ class DrawerTemplateRegistrationTest {
     }
 
     @Test
+    void unresolvedTextureReceiptBlocksOrdinaryStartupBeforeAnyJournalReplay() throws Exception {
+        ItemStack original = token("existing", 13);
+        int existingId = source.getItemId(original);
+        assertTrue(queue.awaitDrained(5_000));
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7," + existingId + ",13)");
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        DataStorage.clearRuntimeCache();
+
+        int pendingId = 5000;
+        ItemStack pending = token("pending-template", 3);
+        Path templateJournal = DrawerTemplateJournal.pathFor(directory);
+        Path amountJournal = DrawerRecoveryJournal.pathFor(directory);
+        DrawerTemplateJournal.record(templateJournal, pendingId, DataSource.getBase64String(pending));
+        DrawerRecoveryJournal.writeSnapshot(amountJournal, Map.of(7, Map.of(existingId, 17)));
+        byte[] templateBefore = Files.readAllBytes(templateJournal);
+        byte[] amountBefore = Files.readAllBytes(amountJournal);
+        Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);
+
+        Path receipt = directory.resolve(DrawerTextureReceipt.FILE_NAME);
+        Path temporary = receipt.resolveSibling(receipt.getFileName() + ".tmp");
+        for (Path marker : List.of(receipt, temporary)) {
+            byte[] evidence = "unclassified fixture evidence".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Files.write(marker, evidence);
+            SQLException failure = assertThrows(SQLException.class, () -> new DataSource(() -> { }));
+            assertTrue(failure.getMessage().contains("Unresolved Networks drawer texture migration receipt"));
+            assertArrayEquals(evidence, Files.readAllBytes(marker));
+            assertArrayEquals(templateBefore, Files.readAllBytes(templateJournal));
+            assertArrayEquals(amountBefore, Files.readAllBytes(amountJournal));
+            assertFalse(Files.exists(directory.resolve("database-backups")));
+            assertEquals(1, templateRows());
+            assertEquals(original, payload(existingId));
+            assertEquals(13, storedAmount(7, existingId));
+            // Fixture-only cleanup, not a production receipt recovery path.
+            Files.delete(marker);
+        }
+
+        openRuntime();
+        DataStorage.replayRecoveryJournal();
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(original, payload(existingId));
+        assertEquals(pending, payload(pendingId));
+        assertEquals(17, storedAmount(7, existingId));
+        assertEquals(2, templateRows());
+    }
+
+    @Test
+    void corruptPersistedTemplateRefusesStartupAndPreservesBothBalances() throws Exception {
+        ItemStack original = token("healthy", 13);
+        int id = source.getItemId(original);
+        assertTrue(queue.awaitDrained(5_000));
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        int corruptId = 5000;
+        sql("INSERT INTO ItemStack (ItemID, Item) VALUES ('5000', 'AA==')");
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7," + id + ",13),(7,5000,27)");
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Could not decode Networks drawer template: " + corruptId));
+        assertEquals(2, templateRows());
+        assertEquals(original, payload(id));
+        assertEquals(13, storedAmount(7, id));
+        assertEquals(27, storedAmount(7, corruptId));
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var row = statement.executeQuery("SELECT Item FROM ItemStack WHERE ItemID='5000'")) {
+            assertTrue(row.next());
+            assertEquals("AA==", row.getString(1));
+        }
+        // Disposable fixture recovery using the known original, never guessed production data.
+        sql("DELETE FROM ItemStack WHERE ItemID='5000'");
+        ItemStack recovered = token("known-original", 4);
+        insertTemplate(corruptId, recovered);
+        openRuntime();
+        assertEquals(recovered, payload(corruptId));
+        assertEquals(27, storedAmount(7, corruptId));
+        assertEquals(id, source.getItemId(original));
+        assertEquals(corruptId, source.getItemId(recovered));
+        assertTrue(queue.awaitDrained(5_000));
+        assertEquals(2, templateRows());
+    }
+
+    @Test
+    void aliasedPersistedTemplateIdsCannotCollapseIntoOneRuntimeIdentity() throws Exception {
+        ItemStack original = token("canonical", 11);
+        int id = source.getItemId(original);
+        assertTrue(queue.awaitDrained(5_000));
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        String alias = "0" + id;
+        ItemStack other = token("different-owner-data", 3);
+        String serialized = DataSource.getBase64String(other);
+        try (Connection connection = connection();
+             var row = connection.prepareStatement("INSERT INTO ItemStack (ItemID,Item) VALUES (?,?)")) {
+            row.setString(1, alias);
+            row.setString(2, serialized);
+            assertEquals(1, row.executeUpdate());
+        }
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7,'" + id + "',11),(7,'" + alias + "',29)");
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        // Indexed-stock preflight rejects the alias before template hydration.
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock identity or amount"));
+        assertEquals(2, templateRows());
+        assertEquals(original, payload(id));
+        assertEquals(11, storedAmount(7, id));
+        try (Connection connection = connection();
+             var row = connection.prepareStatement("SELECT i.Item,s.Amount FROM ItemStack i JOIN ItemStored s ON i.ItemID=s.ItemID WHERE i.ItemID=?")) {
+            row.setString(1, alias);
+            try (var data = row.executeQuery()) {
+                assertTrue(data.next());
+                assertEquals(serialized, data.getString(1));
+                assertEquals(29, data.getInt(2));
+                assertFalse(data.next());
+            }
+        }
+    }
+
+    @Test
+    void unreferencedAliasedTemplateStillRefusesStartupBeforeCachePublication() throws Exception {
+        ItemStack original = token("canonical", 11);
+        int id = source.getItemId(original);
+        assertTrue(queue.awaitDrained(5_000));
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        String alias = "0" + id;
+        String serialized = DataSource.getBase64String(token("different-owner-data", 3));
+        try (Connection connection = connection();
+             var row = connection.prepareStatement("INSERT INTO ItemStack (ItemID,Item) VALUES (?,?)")) {
+            row.setString(1, alias);
+            row.setString(2, serialized);
+            assertEquals(1, row.executeUpdate());
+        }
+        // Keep stock canonical so startup reaches the separate template identity gate.
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES (7,'" + id + "',11)");
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Noncanonical Networks drawer template ID"));
+        assertEquals(2, templateRows());
+        assertEquals(original, payload(id));
+        assertEquals(11, storedAmount(7, id));
+        try (Connection connection = connection();
+             var row = connection.prepareStatement("SELECT Item FROM ItemStack WHERE ItemID=?")) {
+            row.setString(1, alias);
+            try (var data = row.executeQuery()) {
+                assertTrue(data.next());
+                assertEquals(serialized, data.getString(1));
+                assertFalse(data.next());
+            }
+        }
+    }
+
+    @Test
+    void legacyStockFoldRejectsMalformedAmountsWithoutRewritingRows() throws Exception {
+        prepareLegacyStockFold("('7','1','12junk'),('7','1','4')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+    }
+
+    @Test
+    void legacyStockFoldRejectsOverflowWithoutRewritingRows() throws Exception {
+        prepareLegacyStockFold("('7','1','2147483647'),('7','1','1')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Legacy Networks stock total exceeds runtime range"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+    }
+
+    @Test
+    void legacyStockFoldRejectsAliasedIdsWithoutRewritingRows() throws Exception {
+        prepareLegacyStockFold("('7','01','4'),('7','1','7')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+    }
+
+    @Test
+    void legacyStockFoldConservesValidAmountsAndLeavesMainSentinelUntouched() throws Exception {
+        prepareLegacyStockFold("('7','1','2147483640'),('7','1','7'),('8','2','0')");
+        sql("CREATE TABLE Networks_ItemStored_Merged (Sentinel TEXT)");
+        sql("INSERT INTO Networks_ItemStored_Merged VALUES ('keep')");
+        openRuntime();
+        assertEquals(List.of("7:1:2147483647", "8:2:0"), legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var row = statement.executeQuery("SELECT Sentinel FROM main.Networks_ItemStored_Merged")) {
+            assertTrue(row.next());
+            assertEquals("keep", row.getString(1));
+            assertFalse(row.next());
+        }
+    }
+
+    @Test
+    void legacyStockFoldCannotFireTriggerThatIncreasesBalances() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29'),('8','2','91')");
+        sql("CREATE TRIGGER alter_stock AFTER INSERT ON ItemStored BEGIN UPDATE ItemStored "
+            + "SET Amount=CAST(NEW.Amount AS INTEGER)+1 WHERE rowid=NEW.rowid; END");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Legacy Networks stock triggers are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+    }
+
+    @Test
+    void legacyStockFoldCannotFireTriggerThatDeletesForeignRows() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE TABLE ForeignStock (Sentinel TEXT)");
+        sql("INSERT INTO ForeignStock VALUES ('preserve')");
+        sql("CREATE TRIGGER stock_delete AFTER DELETE ON ItemStored BEGIN DELETE FROM ForeignStock; END");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Legacy Networks stock triggers are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT Sentinel FROM ForeignStock")) {
+            assertTrue(rows.next());
+            assertEquals("preserve", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void legacyStockFoldCannotCascadeDeleteForeignOwnerRows() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('8','2','91')");
+        sql("CREATE UNIQUE INDEX unique_container ON ItemStored(ContainerID)");
+        sql("CREATE TABLE ForeignOwner (ContainerID CHAR(8) REFERENCES ItemStored(ContainerID) ON DELETE CASCADE)");
+        sql("INSERT INTO ForeignOwner VALUES ('7')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Legacy Networks stock foreign references are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ContainerID FROM ForeignOwner")) {
+            assertTrue(rows.next());
+            assertEquals("7", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void legacyStockFoldCannotDiscardUnrecognizedCustodyColumns() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("ALTER TABLE ItemStored ADD COLUMN Custody TEXT DEFAULT 'preserve'");
+        sql("UPDATE ItemStored SET Custody='different-owner' WHERE Amount='29'");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Unsupported legacy Networks stock table"));
+        assertEquals(before, legacyStockRows());
+        assertFalse(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT Custody FROM ItemStored ORDER BY Amount")) {
+            assertTrue(rows.next());
+            assertEquals("preserve", rows.getString(1));
+            assertTrue(rows.next());
+            assertEquals("different-owner", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void indexedStockCannotAdmitTriggerThatChangesAnotherBalance() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored VALUES ('7','1','11'),('8','2','91')");
+        sql("CREATE TRIGGER alter_stock AFTER UPDATE ON ItemStored BEGIN UPDATE ItemStored "
+            + "SET Amount='99' WHERE ContainerID='8'; END");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("stock triggers are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void indexedStockCannotAdmitCascadeIntoForeignOwner() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored VALUES ('7','1','11'),('8','2','91')");
+        sql("CREATE UNIQUE INDEX unique_container ON ItemStored(ContainerID)");
+        sql("CREATE TABLE ForeignOwner (ContainerID CHAR(8) REFERENCES ItemStored(ContainerID) ON DELETE CASCADE)");
+        sql("INSERT INTO ForeignOwner VALUES ('7')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("stock foreign references are unsupported"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ContainerID FROM ForeignOwner")) {
+            assertTrue(rows.next());
+            assertEquals("7", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void indexedStockCannotAdmitUnknownCustodyColumn() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored VALUES ('7','1','11')");
+        sql("ALTER TABLE ItemStored ADD COLUMN Custody TEXT DEFAULT 'keep'");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Unsupported legacy Networks stock table"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT Custody FROM ItemStored")) {
+            assertTrue(rows.next());
+            assertEquals("keep", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void indexedStockAllowsUnrelatedSchemaAndPreservesStock() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored VALUES ('7','1','11'),('8','2','91')");
+        sql("CREATE TABLE Other (Sentinel TEXT)");
+        sql("CREATE TRIGGER other_insert AFTER INSERT ON Other BEGIN SELECT 1; END");
+        sql("INSERT INTO Other VALUES ('preserve')");
+        List<String> before = legacyStockRows();
+        openRuntime();
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT Sentinel FROM Other")) {
+            assertTrue(rows.next());
+            assertEquals("preserve", rows.getString(1));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void namedNonuniqueStockIndexCannotAdmitDuplicateBalances() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID,ItemID)");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks stock uniqueness index"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void namedPartialStockIndexCannotAdmitDuplicateBalances() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID,ItemID) WHERE Amount='99'");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks stock uniqueness index"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void namedStockIndexOnForeignTableIsNotAStockConstraint() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE TABLE ForeignStock (ContainerID CHAR(8), ItemID CHAR(8))");
+        sql("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ForeignStock(ContainerID,ItemID)");
+        sql("INSERT INTO ForeignStock VALUES ('3','5')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks stock uniqueness index"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ContainerID,ItemID FROM ForeignStock")) {
+            assertTrue(rows.next());
+            assertEquals("3", rows.getString(1));
+            assertEquals("5", rows.getString(2));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void namedUniqueIndexOnWrongStockColumnsIsRejected() throws Exception {
+        prepareLegacyStockFold("('7','1','11'),('7','1','29')");
+        sql("CREATE UNIQUE INDEX idx_networks_item_stored_unique ON ItemStored(ContainerID,Amount)");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks stock uniqueness index"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void indexedStockRejectsMalformedAmountsWithoutRewritingRows() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES ('7','1','2147483648')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void indexedStockRejectsAliasedKeysWithoutRewritingRows() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES ('7','1','11'),('7','01','29')");
+        List<String> before = legacyStockRows();
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid legacy Networks stock"));
+        assertEquals(before, legacyStockRows());
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void aliasedContainerIdentityCannotBeAdmitted() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO Container VALUES ('1','00000000-0000-0000-0000-000000000001',0,0,''),"
+            + "('01','00000000-0000-0000-0000-000000000002',0,0,'')");
+        SQLException failure = assertThrows(SQLException.class, this::openRuntime);
+        assertTrue(failure.getMessage().contains("Invalid Networks container identity"));
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT ContainerID, PlayerUUID FROM Container ORDER BY ContainerID")) {
+            assertTrue(rows.next());
+            assertEquals("01", rows.getString(1));
+            assertEquals("00000000-0000-0000-0000-000000000002", rows.getString(2));
+            assertTrue(rows.next());
+            assertEquals("1", rows.getString(1));
+            assertEquals("00000000-0000-0000-0000-000000000001", rows.getString(2));
+            assertFalse(rows.next());
+        }
+    }
+
+    @Test
+    void indexedCanonicalOrphanStockRemainsReservedAndUnchanged() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES ('3000','2000','2147483647')");
+        List<String> before = legacyStockRows();
+        openRuntime();
+        assertEquals(before, legacyStockRows());
+        assertTrue(source.getNextContainerId() > 3000);
+        assertTrue(source.getItemId(new ItemStack(Material.STONE)) > 2000);
+        assertTrue(legacyStockIndexExists());
+    }
+
+    @Test
+    void unresolvedStockPreventsPartialDrawerPublicationAndPreservesRows() throws Exception {
+        int known = source.getItemId(token("known", 1));
+        assertTrue(queue.awaitDrained(5_000));
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,0,'')");
+        sql("INSERT INTO ItemStored VALUES ('7','" + known + "','13'),('7','2000','29')");
+        List<String> before = legacyStockRows();
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        assertInstanceOf(SQLException.class, failure.getCause());
+        assertEquals(before, legacyStockRows());
+        DataStorage.requestStorageData(7);
+        assertTrue(queue.awaitDrained(5_000));
+        assertFalse(DataStorage.isContainerLoaded(7));
+        assertTrue(DataStorage.getCachedStorageData(7).isEmpty());
+        assertEquals(0, DataStorage.getLoadingContainerCount());
+        assertEquals(before, legacyStockRows());
+    }
+
+    @Test
+    void completeDrawerLookupConservesMaximumAndOtherOwners() throws Exception {
+        int known = source.getItemId(token("known", 1));
+        assertTrue(queue.awaitDrained(5_000));
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,0,''),"
+            + "('8','00000000-0000-0000-0000-000000000002',0,0,'')");
+        sql("INSERT INTO ItemStored VALUES ('7','" + known + "','2147483647'),('8','" + known + "','91')");
+        List<String> before = legacyStockRows();
+        try (var slimefun = mockStatic(SlimefunItem.class)) {
+            StorageUnitData first = source.getStorageData(7);
+            StorageUnitData second = source.getStorageData(8);
+            assertNotNull(first);
+            assertNotNull(second);
+            assertEquals(2147483647, first.getStoredItemsMap().get(known).getAmount());
+            assertEquals(91, second.getStoredItemsMap().get(known).getAmount());
+            assertEquals(UUID.fromString("00000000-0000-0000-0000-000000000001"), first.getOwner().getUniqueId());
+            assertEquals(UUID.fromString("00000000-0000-0000-0000-000000000002"), second.getOwner().getUniqueId());
+        }
+        assertNull(source.getStorageData(9));
+        assertEquals(before, legacyStockRows());
+    }
+
+    @Test
+    void malformedRuntimeStockAndSqlFailureAreNotEmptySuccessfulLookups() throws Exception {
+        int known = source.getItemId(token("known", 1));
+        assertTrue(queue.awaitDrained(5_000));
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,0,'')");
+        sql("INSERT INTO ItemStored VALUES ('7','" + known + "','2147483648')");
+        List<String> before = legacyStockRows();
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        assertEquals(before, legacyStockRows());
+        // Deliberately destroy only this disposable fixture's table to reproduce a read failure.
+        sql("DROP TABLE ItemStored");
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        sql("DROP TABLE Container");
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+    }
+
+    @Test
+    void duplicatePlacedLocationsDoNotSelectAnArbitraryOwnerOrPublishStock() throws Exception {
+        int known = source.getItemId(token("known", 1));
+        assertTrue(queue.awaitDrained(5_000));
+        Location location = new Location(MockBukkit.getMock().addSimpleWorld("duplicate-drawer"), 3, 64, -7);
+        String key = DataStorage.formatLocation(location);
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,1,'" + key + "'),"
+            + "('8','00000000-0000-0000-0000-000000000002',12,1,'" + key + "')");
+        sql("INSERT INTO ItemStored VALUES ('7','" + known + "','13'),('8','" + known + "','29')");
+        List<String> before = legacyStockRows();
+        assertThrows(IllegalStateException.class, () -> source.getIdFromLocation(location));
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(8));
+        assertEquals(before, legacyStockRows());
+        // Only the fixture operator resolves the ambiguity; the read path never writes.
+        sql("UPDATE Container SET IsPlaced=0 WHERE ContainerID='8'");
+        assertEquals(7, source.getIdFromLocation(location));
+        try (var slimefun = mockStatic(SlimefunItem.class)) {
+            StorageUnitData first = source.getStorageData(7);
+            assertNotNull(first);
+            assertEquals(13, first.getStoredItemsMap().get(known).getAmount());
+            assertEquals(UUID.fromString("00000000-0000-0000-0000-000000000001"), first.getOwner().getUniqueId());
+            StorageUnitData second = source.getStorageData(8);
+            assertNotNull(second);
+            assertEquals(29, second.getStoredItemsMap().get(known).getAmount());
+        }
+        assertEquals(before, legacyStockRows());
+    }
+
+    @Test
+    void invalidDrawerHeaderIsNotCoercedToAnotherTierOrOwner() throws Exception {
+        String owner = "00000000-0000-0000-0000-000000000001";
+        sql("INSERT INTO Container VALUES ('7','" + owner + "',0,0,'')");
+        for (String change : List.of("SizeType=-1", "SizeType=13", "SizeType=2147483648",
+            "SizeType=1.5", "SizeType='invalid'", "IsPlaced=2", "IsPlaced=-1",
+            "IsPlaced=0.5", "PlayerUUID='0-0-0-0-1'", "PlayerUUID='invalid'")) {
+            sql("UPDATE Container SET SizeType=0, IsPlaced=0, PlayerUUID='" + owner + "' WHERE ContainerID='7'");
+            sql("UPDATE Container SET " + change + " WHERE ContainerID='7'");
+            assertThrows(IllegalStateException.class, () -> source.getStorageData(7), change);
+        }
+        sql("UPDATE Container SET SizeType=12, IsPlaced=0, PlayerUUID='" + owner + "' WHERE ContainerID='7'");
+        StorageUnitData valid = source.getStorageData(7);
+        assertNotNull(valid);
+        assertEquals(StorageUnitType.END_GAME_MAX, valid.getSizeType());
+        assertEquals(UUID.fromString(owner), valid.getOwner().getUniqueId());
+    }
+
+    @Test
+    void placedDrawerWithUnavailableWorldDoesNotPublishEmptyLocation() throws Exception {
+        sql("INSERT INTO Container VALUES ('7','00000000-0000-0000-0000-000000000001',0,1,"
+            + "'00000000-0000-0000-0000-000000000099;3;64;-7')");
+        assertThrows(IllegalStateException.class, () -> source.getStorageData(7));
+        DataStorage.requestStorageData(7);
+        assertTrue(queue.awaitDrained(5_000));
+        assertFalse(DataStorage.isContainerLoaded(7));
+        assertTrue(DataStorage.getCachedStorageData(7).isEmpty());
+        assertEquals(0, DataStorage.getLoadingContainerCount());
+    }
+
+    private void prepareLegacyStockFold(String values) throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        sql("DROP INDEX idx_networks_item_stored_unique");
+        sql("INSERT INTO ItemStored (ContainerID, ItemID, Amount) VALUES " + values);
+    }
+
+    private List<String> legacyStockRows() throws Exception {
+        List<String> rows = new ArrayList<>();
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var data = statement.executeQuery("SELECT ContainerID, ItemID, Amount FROM ItemStored "
+                 + "ORDER BY ContainerID, ItemID, Amount")) {
+            while (data.next()) {
+                rows.add(data.getString(1) + ":" + data.getString(2) + ":" + data.getString(3));
+            }
+        }
+        return rows;
+    }
+
+    private boolean legacyStockIndexExists() throws Exception {
+        try (Connection connection = connection(); var statement = connection.createStatement();
+             var data = statement.executeQuery("SELECT 1 FROM sqlite_master "
+                 + "WHERE name = 'idx_networks_item_stored_unique'")) {
+            return data.next();
+        }
+    }
+
+    @Test
+    void secondRuntimeCannotAcquireDrawerOwnerOrCreateBackup() throws Exception {
+        assertTrue(source.isOpen());
+        Networks.getInstance().getConfig().set("database.startup-backups.enabled", true);
+        SQLException failure = assertThrows(SQLException.class, () -> new DataSource(() -> { }));
+        assertTrue(failure.getMessage().contains("exclusive Networks drawer database ownership"));
+        assertTrue(source.isOpen(), "A refused second startup must not retire the original connection");
+        assertFalse(Files.exists(directory.resolve("database-backups")));
+        assertTrue(queue.shutdown(5_000));
+        source.close();
+        assertFalse(source.isOpen());
+        Networks.getInstance().getConfig().set("database.startup-backups.enabled", false);
+        openRuntime();
+        assertTrue(source.isOpen());
+        assertTrue(Files.isRegularFile(directory.resolve(DrawerDatabaseLease.FILE_NAME)),
+            "The permanent owner lock must not be unlinked during shutdown");
+    }
+
+    @Test
+    void uncertainJdbcCloseRetainsExclusiveOwner() throws Exception {
+        assertTrue(queue.shutdown(5_000));
+        Field connectionField = field(DataSource.class, "connection");
+        Connection actual = (Connection) connectionField.get(source);
+        Connection uncertain = mock(Connection.class);
+        doThrow(new SQLException("injected close failure")).when(uncertain).close();
+        connectionField.set(source, uncertain);
+        try {
+            source.close();
+            assertSame(uncertain, connectionField.get(source));
+            SQLException failure = assertThrows(SQLException.class, () -> new DataSource(() -> { }));
+            assertTrue(failure.getMessage().contains("exclusive Networks drawer database ownership"));
+            assertFalse(actual.isClosed(), "Fixture's real database connection must still be open");
+        } finally {
+            connectionField.set(source, actual);
+        }
+        source.close();
+        assertFalse(source.isOpen());
+        openRuntime();
+        assertTrue(source.isOpen());
+    }
+
+    @Test
     void startupBackupIncludesPendingTemplateAndAmountRecoveryFiles() throws Exception {
         try (PausedWorker ignored = pauseWorker()) {
             int id = source.getItemId(token("backup", 5));
@@ -394,7 +1026,7 @@ class DrawerTemplateRegistrationTest {
     private void openRuntime() throws Exception {
         queue = new QueryQueue();
         field(Networks.class, "queryQueue").set(null, queue);
-        source = new DataSource();
+        source = new DataSource(() -> { });
         field(Networks.class, "dataSource").set(null, source);
         queue.startThread();
         assertTrue(queue.awaitDrained(5_000));

@@ -2,7 +2,6 @@ package com.ytdd9527.networksexpansion.utils.databases;
 
 import com.balugaq.netex.api.data.StorageUnitData;
 import com.balugaq.netex.api.enums.StorageUnitType;
-import com.balugaq.netex.utils.Debug;
 import com.balugaq.netex.utils.Lang;
 import io.github.sefiraat.networks.Networks;
 import org.bukkit.Bukkit;
@@ -115,24 +114,54 @@ public final class DataStorage {
     }
 
     public static void setContainerStatus(int id, boolean placed) {
-        if (isContainerLoaded(id)) {
-            getCachedStorageData(id).ifPresent(data -> data.setPlaced(placed));
+        if (DataSource.isGameplayQuarantined()) return;
+        Optional<StorageUnitData> cached = CACHE.get(id);
+        if (cached != null) {
+            cached.ifPresent(data -> data.setPlaced(placed));
+            return;
         }
         dataSource().updateContainer(id, "IsPlaced", placed ? "1" : "0");
     }
 
     public static void setContainerSizeType(int id, @NotNull StorageUnitType type) {
-        if (isContainerLoaded(id)) {
-            getCachedStorageData(id).ifPresent(data -> data.setSizeType(type));
+        if (DataSource.isGameplayQuarantined()) return;
+        Optional<StorageUnitData> cached = CACHE.get(id);
+        if (cached != null) {
+            cached.ifPresent(data -> data.setSizeType(type));
+            return;
         }
         dataSource().updateContainer(id, "SizeType", String.valueOf(type.ordinal()));
     }
 
     public static void setContainerLocation(int id, @NotNull Location location) {
-        if (isContainerLoaded(id)) {
-            getCachedStorageData(id).ifPresent(data -> data.setLastLocation(location));
+        if (DataSource.isGameplayQuarantined()) return;
+        Optional<StorageUnitData> cached = CACHE.get(id);
+        if (cached != null) {
+            cached.ifPresent(data -> data.setLastLocation(location));
+            return;
         }
         dataSource().updateContainer(id, "LastLocation", formatLocation(location));
+    }
+
+    public static void persistContainerStatus(@NotNull StorageUnitData owner, boolean placed) {
+        persistContainerChange(owner, "IsPlaced", placed ? "1" : "0");
+    }
+
+    public static void persistContainerSizeType(@NotNull StorageUnitData owner, @NotNull StorageUnitType type) {
+        persistContainerChange(owner, "SizeType", String.valueOf(type.ordinal()));
+    }
+
+    public static void persistContainerLocation(@NotNull StorageUnitData owner, @NotNull Location location) {
+        persistContainerChange(owner, "LastLocation", formatLocation(location));
+    }
+
+    /** Submit exactly one owner-admitted placement metadata write before changing its cache. */
+    private static void persistContainerChange(@NotNull StorageUnitData owner, String key, String value) {
+        if (!Thread.holdsLock(owner) || CACHE.getOrDefault(owner.getId(), Optional.empty()).orElse(null) != owner
+            || owner.hasPendingOrUnverifiedTransfer() || DataSource.isGameplayQuarantined()) {
+            throw new IllegalStateException("Drawer metadata write has no current admitted owner");
+        }
+        dataSource().updateContainer(owner.getId(), key, value);
     }
 
     // These methods intentionally do not mutate the current StorageUnitData snapshot.
@@ -179,6 +208,7 @@ public final class DataStorage {
         Path journal = dataSource().getRecoveryJournalFile();
         final Map<Integer, Map<Integer, Integer>> recovered;
         try {
+            DrawerAmountStartupGate.requireSafePaths(journal);
             Map<DrawerRecoveryJournal.Key, Integer> flat = DrawerRecoveryJournal.read(journal);
             recoveryEntryCount = flat.size();
             if (flat.isEmpty()) {
@@ -197,6 +227,29 @@ public final class DataStorage {
         }
 
         scheduleSnapshot(recovered, true);
+    }
+
+    /**
+     * Startup only: do not register gameplay until queued recovery and its receipt cleanup finish.
+     * The SQLite work remains on the ordered database worker; normal runtime saves do not wait here.
+     */
+    public static void requireStartupRecoveryComplete(long timeoutMillis) {
+        if (recoveryJournalEnabled()) {
+            QueryQueue queue = Objects.requireNonNull(Networks.getQueryQueue(), "Networks drawer startup queue");
+            boolean drained = queue.awaitDrained(timeoutMillis);
+            QueryQueue.QueueSnapshot state = queue.snapshot();
+            DrawerAmountStartupGate.requireReplayComplete(drained, state.workerRunning(), state.accepting(),
+                SAVE_IN_FLIGHT.get(), state.failed(), state.rejected(), state.cancelled(), lastSaveStatus);
+        }
+        Path journal = dataSource().getRecoveryJournalFile();
+        try {
+            DrawerAmountStartupGate.requireSafePaths(journal);
+            if (!DrawerRecoveryJournal.read(journal).isEmpty()) {
+                throw new IOException("Unretired Networks amount recovery entries");
+            }
+        } catch (IOException exception) {
+            throw new IllegalStateException("Networks amount recovery receipt is not clear; preserve it", exception);
+        }
     }
 
     /**
@@ -300,7 +353,11 @@ public final class DataStorage {
                 boolean journalRetained = false;
                 if (recoveryJournalEnabled()) {
                     try {
-                        DrawerRecoveryJournal.removeCommitted(dataSource().getRecoveryJournalFile(), snapshot);
+                        if (recoveryReplay) {
+                            DrawerRecoveryJournal.retireStartupReplay(dataSource().getRecoveryJournalFile(), snapshot);
+                        } else {
+                            DrawerRecoveryJournal.removeCommitted(dataSource().getRecoveryJournalFile(), snapshot);
+                        }
                         recoveryEntryCount = DrawerRecoveryJournal.count(dataSource().getRecoveryJournalFile());
                     } catch (IOException exception) {
                         // The transaction committed. Keeping an idempotent absolute-value journal is safe and
@@ -449,14 +506,21 @@ public final class DataStorage {
     }
 
     private static void loadContainer(int id) {
+        // A location restore can finish ahead of a previously queued ID lookup.
+        // Never replace its live owner (or completed missing-row result) with stale SQL.
+        if (STATE.get(id) == LoadState.LOADED) {
+            return;
+        }
         try {
             StorageUnitData data = dataSource().getStorageData(id);
-            CACHE.put(id, Optional.ofNullable(data));
+            CACHE.putIfAbsent(id, Optional.ofNullable(data));
             // A missing row is still a completed lookup. Older builds left it permanently loading.
             STATE.put(id, LoadState.LOADED);
         } catch (RuntimeException exception) {
-            STATE.remove(id);
-            Debug.trace(exception);
+            // A failed lookup is not a completed missing-row lookup. Permit a later
+            // retry, and prevent restoreFromLocation from delivering an empty success.
+            STATE.remove(id, LoadState.LOADING);
+            throw exception;
         }
     }
 

@@ -101,6 +101,44 @@ def require_nondefault_fire_evidence(work: Path, phase: str, expected: bytes | N
     return actual
 
 
+def require_portable_model_evidence(work, phase, expected=None):
+    marker = (f"NATIVE PORTABLE QUANTUM MODEL REFRESH PASS phase={phase}"
+              " legacyAliases=true typedLedger=true allModelLanes=true originalUnchanged=true")
+    log = (work / f"{phase}-console.log").read_text(encoding="utf-8")
+    if log.count(marker) != 1:
+        raise SystemExit("Missing unique native portable model refresh receipt: " + phase)
+    fixtures = {}
+    for name in ("native-portable-model-before.bin", "native-portable-model-after.bin"):
+        path = work / "plugins" / name
+        if not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= 1024 * 1024:
+            raise SystemExit("Missing or invalid native portable fixture: " + name)
+        fixtures[name] = path.read_bytes()
+    if len(set(fixtures.values())) != 2:
+        raise SystemExit("Portable refresh before and after must differ")
+    if expected is not None and fixtures != expected:
+        raise SystemExit("Native portable fixtures changed during restart")
+    return fixtures
+
+
+def require_long_restart_evidence(work: Path, phase: str, expected: bytes | None = None) -> bytes:
+    if phase not in ("seed", "verify") or (phase == "verify" and expected is None):
+        raise AssertionError("Long storage evidence requires seed and independent verify")
+    marker = (f"NATIVE QUANTUM LONG RESTART PASS phase={phase}"
+              " stored=70368744177665 tier=14 exactTemplate=true output=17")
+    if phase == "verify":
+        marker += " next=70368744177666 coldCache=true"
+    log = (work / f"{phase}-console.log").read_text(encoding="utf-8")
+    if log.count(marker) != 1:
+        raise AssertionError(f"Missing or duplicate real tier-14 long restart evidence in {phase}")
+    fixture = work / "plugins/native-quantum-long-template.bin"
+    if not fixture.is_file() or not (0 < fixture.stat().st_size <= 1_048_576):
+        raise AssertionError("Missing/invalid tier-14 native template")
+    actual = fixture.read_bytes()
+    if expected is not None and actual != expected:
+        raise AssertionError("Tier-14 seed template was rewritten across restart")
+    return actual
+
+
 def main() -> None:
     if len(sys.argv) not in (5, 8):
         raise SystemExit(
@@ -211,6 +249,8 @@ def main() -> None:
     )
 
     seed_pid = start_server(java, server, work, "seed")
+    long_seed = require_long_restart_evidence(work, "seed")
+    portable_seed = require_portable_model_evidence(work, "seed")
     fire_seed = require_nondefault_fire_evidence(work, "seed")
     map_seed = require_map_evidence(work, "seed")
     forward_seed = None if historical_fire is None else require_forward_fire_evidence(
@@ -222,6 +262,24 @@ def main() -> None:
     verify_pid = start_server(java, server, work, "verify")
     if seed_pid == verify_pid:
         raise SystemExit("Expected independent Java server processes")
+    require_long_restart_evidence(work, "verify", long_seed)
+    require_portable_model_evidence(work, "verify", portable_seed)
+    (work / "native-portable-model-evidence.json").write_text(
+        json.dumps({
+            "schema": 1, "result": "PASS", "seed_pid": seed_pid, "verify_pid": verify_pid,
+            "fixtures": {name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                         for name, data in sorted(portable_seed.items())},
+            "scope": "detached portable legacy PDC model preparation and native codec restart, not live publication",
+        }, indent=2) + "\n", encoding="utf-8")
+    (work / "native-quantum-long-restart-evidence.json").write_text(
+        json.dumps({
+            "schema": 1, "tier": 14, "seed_pid": seed_pid, "verify_pid": verify_pid,
+            "stored_before_and_after_restart": 70368744177665,
+            "stored_after_next_admission": 70368744177666,
+            "unchanged_output": 17, "cold_cache": True,
+            "template_bytes": len(long_seed), "template_sha256": hashlib.sha256(long_seed).hexdigest(),
+            "scope": "clean two-process registered-tier restart; not crash-atomic or live-world proof",
+        }, indent=2) + "\n", encoding="utf-8")
     require_nondefault_fire_evidence(work, "verify", fire_seed)
     require_map_evidence(work, "verify", map_seed)
     (work / "native-map-compatibility-evidence.json").write_text(

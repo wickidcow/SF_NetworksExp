@@ -49,6 +49,12 @@ public final class DataSource implements AutoCloseable {
     private final @NotNull Map<Integer, ItemStack> itemMap = new ConcurrentHashMap<>();
     private final @NotNull Map<String, String> environment = new ConcurrentHashMap<>();
     private Connection connection;
+    private final DrawerRuntimeTransaction runtimeTransaction = new DrawerRuntimeTransaction();
+    // True only after the exact database, template journal and counters have loaded.
+    // Retired before stopping addon callbacks or attempting JDBC close. Never restore
+    // this flag on the same instance following an uncertain close.
+    private volatile boolean drawerRuntimeReady;
+    private DrawerDatabaseLease databaseLease;
     private int nextContainerId;
     private int nextItemId;
     private Path databaseFile;
@@ -57,30 +63,72 @@ public final class DataSource implements AutoCloseable {
     private String integrityStatus = "not-run";
     private String lastBackup = "none";
 
+    @FunctionalInterface
+    interface StartupObservation {
+        void verify() throws SQLException;
+    }
+
     public DataSource() throws ClassNotFoundException, SQLException {
+        this(productionStartupObservation());
+    }
+
+    private static StartupObservation productionStartupObservation() throws SQLException {
+        // Claim before entering the constructor that can touch the filesystem.
+        var current = Networks.claimDrawerDatabaseStartup();
+        return () -> {
+            if (!current.getAsBoolean()) {
+                throw new SQLException("Networks ordinary database startup owner retired");
+            }
+            // Recheck the core under the exclusive lease, not just before acquiring it.
+            DrawerTextureCoreBridge.requireOrdinaryStartup(Networks.getInstance());
+            if (!current.getAsBoolean()) {
+                throw new SQLException("Networks ordinary database startup owner retired");
+            }
+        };
+    }
+
+    // Package-private seam for isolated database fixtures without a loaded core.
+    DataSource(StartupObservation startupObservation) throws ClassNotFoundException, SQLException {
         logger = Networks.getInstance().getLogger();
         try {
-            connect();
+            connect(java.util.Objects.requireNonNull(startupObservation));
             verifyIntegrity();
             createTable();
             replayTemplateJournal();
             loadItemMap();
             loadEnvironment();
             initCounters();
-        } catch (ClassNotFoundException | SQLException | RuntimeException exception) {
+            drawerRuntimeReady = true;
+        } catch (ClassNotFoundException | SQLException | RuntimeException | LinkageError exception) {
             close();
             throw exception;
         }
     }
 
+    /** Register the exact historical item alias before any drawer database is opened. */
+    public static void prepareTemplateCodec() {
+        DrawerTemplateCodec.registerLegacyAlias();
+    }
+
     @SuppressWarnings("deprecation")
     public static @NotNull String getBase64String(@NotNull ItemStack item) throws IOException {
+        boolean special = DrawerTemplateCodec.needsNativeSnapshot(item);
+        ItemStack snapshot = special ? DrawerTemplateCodec.detachExact(item) : item;
+        String encoded;
         try (ByteArrayOutputStream stream = new ByteArrayOutputStream();
              BukkitObjectOutputStream output = new BukkitObjectOutputStream(stream)) {
-            output.writeObject(item);
+            output.writeObject(snapshot);
             output.flush();
-            return Base64.getEncoder().encodeToString(stream.toByteArray());
+            encoded = Base64.getEncoder().encodeToString(stream.toByteArray());
         }
+        if (special) {
+            try {
+                DrawerTemplateCodec.requireExact(item, getItemStack(encoded));
+            } catch (ClassNotFoundException failure) {
+                throw new IOException("Networks drawer template roundtrip unavailable", failure);
+            }
+        }
+        return encoded;
     }
 
     @SuppressWarnings("deprecation")
@@ -99,7 +147,7 @@ public final class DataSource implements AutoCloseable {
     void saveNewStorageData(@NotNull StorageUnitData storageData) {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             String sql = "INSERT INTO " + DataTables.CONTAINER + " VALUES(?,?,?,?,?);";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setInt(1, storageData.getId());
                 statement.setString(2, storageData.getOwner().getUniqueId().toString());
                 statement.setInt(3, storageData.getSizeType().ordinal());
@@ -116,6 +164,7 @@ public final class DataSource implements AutoCloseable {
     }
 
     synchronized int getNextContainerId() {
+        requireIdentityAdmission();
         requireAvailableId(nextContainerId, "container");
         int id = nextContainerId++;
         persistCounter(CONTAINER_ID_KEY, nextContainerId);
@@ -124,35 +173,33 @@ public final class DataSource implements AutoCloseable {
 
     @Nullable
     StorageUnitData getStorageData(int id) {
-        String sql = "SELECT * FROM " + DataTables.CONTAINER + " WHERE ContainerID = ?;";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setInt(1, id);
-            try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) {
-                    return null;
-                }
-
-                Location location = parseLocation(result.getString("LastLocation"));
-                StorageUnitType[] types = StorageUnitType.values();
-                int ordinal = Math.floorMod(result.getInt("SizeType"), types.length);
-                return new StorageUnitData(
-                    result.getInt("ContainerID"),
-                    result.getString("PlayerUUID"),
-                    types[ordinal],
-                    result.getBoolean("IsPlaced"),
-                    location,
-                    loadStoredItems(id));
+        try {
+            StorageUnitType[] types = StorageUnitType.values();
+            DrawerStartupSnapshot.ContainerHeader header = DrawerStartupSnapshot.container(runtimeTransaction.requireIdle(connection), id, types.length);
+            if (header == null) {
+                return null;
             }
+            Location location = parseLocation(header.location());
+            // A placed drawer with an unavailable world, malformed location or another
+            // claimant is not safe to publish. Keep the original row for a later retry.
+            if (header.placed() && (location == null
+                || !DataStorage.formatLocation(location).equals(header.location())
+                || DrawerStartupSnapshot.locationId(connection, header.location()) != id)) {
+                throw new SQLException("Unresolved or ambiguous placed Networks drawer: " + id);
+            }
+            return new StorageUnitData(
+                header.id(), header.owner(), types[header.tier()], header.placed(), location, loadStoredItems(id));
         } catch (SQLException exception) {
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-loading-data"));
-            Debug.trace(exception);
-            return null;
+            throw new IllegalStateException("Could not load complete Networks drawer: " + id, exception);
         }
     }
 
     synchronized int getItemId(@NotNull ItemStack item) {
+        requireIdentityAdmission();
+        // The old SlimefunItemStack clone can reapply its registered numeric
+        // model. Compare the caller's actual metadata, not that normalized copy.
         ItemStack clone = item.clone();
-        ItemStackWrapper wrapper = ItemStackWrapper.wrap(clone);
+        ItemStackWrapper wrapper = ItemStackWrapper.wrap(item);
         for (Map.Entry<Integer, ItemStack> entry : itemMap.entrySet()) {
             if (StackUtils.itemsMatch(entry.getValue(), wrapper)) {
                 return entry.getKey();
@@ -164,8 +211,12 @@ public final class DataSource implements AutoCloseable {
         // Known item types return above and never repeat this work on ordinary deposits.
         final String serialized;
         try {
+            boolean special = DrawerTemplateCodec.needsNativeSnapshot(item)
+                || DrawerTemplateCodec.needsNativeSnapshot(clone);
+            if (special) clone = DrawerTemplateCodec.detachExact(item);
             serialized = getBase64String(clone);
-        } catch (IOException exception) {
+            if (special) DrawerTemplateCodec.requireExact(item, getItemStack(serialized));
+        } catch (IOException | ClassNotFoundException exception) {
             throw new IllegalStateException("Could not serialize a new Networks drawer item template", exception);
         }
 
@@ -184,10 +235,14 @@ public final class DataSource implements AutoCloseable {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             Map<Integer, String> receipt = Map.of(id, serialized);
             try {
-                persistTemplateRecords(receipt);
+                DrawerTemplatePersistence.persist(runtimeTransaction.requireIdle(connection), receipt, false,
+                    runtimeTransaction::quarantine);
                 removeCommittedTemplates(receipt);
                 return true;
-            } catch (SQLException exception) {
+            } catch (SQLException | RuntimeException | LinkageError exception) {
+                if (isQuarantined()) {
+                    logger.severe("Networks drawer SQL admission quarantined after item-template persistence failure.");
+                }
                 logger.warning("Networks retained item-template recovery receipt " + id + " after a failed SQL write.");
                 Debug.trace(exception);
                 return false;
@@ -200,20 +255,16 @@ public final class DataSource implements AutoCloseable {
     }
 
     void updateContainer(int id, @NotNull String key, @NotNull String value) {
-        if (!key.equals("IsPlaced") && !key.equals("SizeType") && !key.equals("LastLocation")) {
-            throw new IllegalArgumentException("Unsupported drawer column: " + key);
-        }
+        DrawerRuntimeTransaction.requireMetadataColumn(key);
         Networks.getQueryQueue().scheduleUpdate(() -> {
-            String sql = "UPDATE " + DataTables.CONTAINER + " SET " + key + " = ? WHERE ContainerID = ?;";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
-                statement.setString(1, value);
-                statement.setInt(2, id);
-                statement.executeUpdate();
+            try {
+                runtimeTransaction.updateContainerMetadata(connection, id, key, value);
                 return true;
             } catch (SQLException exception) {
-                logger.warning(Lang.getString("messages.data-saving.error-occurred-when-updating-container-data"));
-                Debug.trace(exception);
-                return false;
+                // The cache may already reflect this submitted value. Never allow
+                // another SQL operation on a potentially divergent drawer owner.
+                throw new IllegalStateException("Networks drawer metadata persistence failed; "
+                    + "SQL admission quarantined until restart", exception);
             }
         });
     }
@@ -227,7 +278,7 @@ public final class DataSource implements AutoCloseable {
                 + " (ContainerID, ItemID, Amount) VALUES(?,?,?) "
                 + "ON CONFLICT(ContainerID, ItemID) DO UPDATE SET "
                 + "Amount = CAST(Amount AS INTEGER) + CAST(excluded.Amount AS INTEGER);";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setInt(1, containerId);
                 statement.setInt(2, itemId);
                 statement.setInt(3, amount);
@@ -252,7 +303,7 @@ public final class DataSource implements AutoCloseable {
             String sql = "INSERT INTO " + DataTables.ITEM_STORED
                 + " (Amount, ContainerID, ItemID) VALUES(?,?,?) "
                 + "ON CONFLICT(ContainerID, ItemID) DO UPDATE SET Amount = excluded.Amount;";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setInt(1, amount);
                 statement.setInt(2, containerId);
                 statement.setInt(3, itemId);
@@ -269,7 +320,7 @@ public final class DataSource implements AutoCloseable {
     void deleteStoredItem(int containerId, int itemId) {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             String sql = "DELETE FROM " + DataTables.ITEM_STORED + " WHERE ContainerID = ? AND ItemID = ?;";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setInt(1, containerId);
                 statement.setInt(2, itemId);
                 statement.executeUpdate();
@@ -326,10 +377,17 @@ public final class DataSource implements AutoCloseable {
                         // If this fails, absolutely no portion of the SQLite transaction may run.
                         DrawerRecoveryJournal.merge(recoveryJournalFile, immutableSnapshot);
                     }
-                    success = applyAmountChangesTransaction(immutableSnapshot);
-                } catch (IOException exception) {
+                    if (recordJournal) {
+                        success = applyAmountChangesTransaction(immutableSnapshot);
+                    } else {
+                        DrawerRecoveryJournal.requireExactStartupReplay(recoveryJournalFile, immutableSnapshot);
+                        DrawerAmountStartupReplay.apply(runtimeTransaction.requireIdle(connection), immutableSnapshot,
+                            () -> writeAmountChanges(immutableSnapshot));
+                        success = true;
+                    }
+                } catch (IOException | SQLException exception) {
                     success = false;
-                    logger.warning("Networks refused a drawer SQL update because the recovery journal failed.");
+                    logger.warning("Networks refused a drawer SQL update because recovery validation failed.");
                     Debug.trace(exception);
                 } catch (RuntimeException | LinkageError exception) {
                     success = false;
@@ -366,16 +424,21 @@ public final class DataSource implements AutoCloseable {
             return true;
         }
 
-        boolean previousAutoCommit;
         try {
-            previousAutoCommit = connection.getAutoCommit();
-            connection.setAutoCommit(false);
-        } catch (SQLException exception) {
-            logger.warning("Could not begin the Networks drawer amount transaction.");
+            runtimeTransaction.execute(connection, () -> writeAmountChanges(changes));
+            return true;
+        } catch (SQLException | RuntimeException | LinkageError exception) {
+            if (isQuarantined()) {
+                logger.severe("Networks drawer amount transaction failed; SQL admission quarantined until restart.");
+            } else {
+                logger.warning(Lang.getString("messages.data-saving.error-occurred-when-updating-storage"));
+            }
             Debug.trace(exception);
             return false;
         }
+    }
 
+    private void writeAmountChanges(Map<Integer, ? extends Map<Integer, Integer>> changes) throws SQLException {
         String upsert = "INSERT INTO " + DataTables.ITEM_STORED
             + " (Amount, ContainerID, ItemID) VALUES(?,?,?) "
             + "ON CONFLICT(ContainerID, ItemID) DO UPDATE SET Amount = excluded.Amount;";
@@ -388,8 +451,11 @@ public final class DataSource implements AutoCloseable {
                 for (Map.Entry<Integer, Integer> item : container.getValue().entrySet()) {
                     int itemId = item.getKey();
                     int amount = item.getValue();
-                    boolean deleteRow = (NetworksDrawer.isLocked(containerId) && amount < 0)
-                        || (!NetworksDrawer.isLocked(containerId) && amount <= 0);
+                    // The absolute receipt already encodes the publisher's intent:
+                    // negative is a deletion, zero is a retained item reservation.
+                    // Do not reinterpret it using the live lock cache. That cache
+                    // is not hydrated for unloaded drawers during startup replay.
+                    boolean deleteRow = amount < 0;
                     if (deleteRow) {
                         deleteStatement.setInt(1, containerId);
                         deleteStatement.setInt(2, itemId);
@@ -404,43 +470,68 @@ public final class DataSource implements AutoCloseable {
             }
             deleteStatement.executeBatch();
             upsertStatement.executeBatch();
-            connection.commit();
-            return true;
-        } catch (SQLException exception) {
-            try {
-                connection.rollback();
-            } catch (SQLException rollbackException) {
-                exception.addSuppressed(rollbackException);
-            }
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-updating-storage"));
-            Debug.trace(exception);
-            return false;
-        } finally {
-            try {
-                connection.setAutoCommit(previousAutoCommit);
-            } catch (SQLException exception) {
-                logger.warning("Could not restore SQLite auto-commit after a Networks drawer transaction.");
-                Debug.trace(exception);
-            }
         }
     }
 
     int getIdFromLocation(@NotNull Location location) {
-        String sql = "SELECT ContainerID FROM " + DataTables.CONTAINER
-            + " WHERE IsPlaced = 1 AND LastLocation = ?;";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, DataStorage.formatLocation(location));
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next() ? result.getInt(1) : -1;
-            }
+        try {
+            return DrawerStartupSnapshot.locationId(runtimeTransaction.requireIdle(connection), DataStorage.formatLocation(location));
         } catch (SQLException exception) {
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-fixing-data"));
-            Debug.trace(exception);
-            return -1;
+            throw new IllegalStateException("Could not resolve Networks drawer location", exception);
+        }
+    }
+
+    /** Reports logical SQL admission; physical ownership is retained until confirmed close. */
+    public boolean isQuarantined() {
+        return runtimeTransaction.isQuarantined();
+    }
+
+    /**
+     * Read-only gameplay admission for a currently owned drawer database.
+     * Never probes JDBC from a gameplay thread. A missing owner is handled by
+     * the existing startup/lifecycle checks, not treated as an SQL fault.
+     */
+    public static boolean isGameplayQuarantined() {
+        DataSource source = Networks.getDataSource();
+        return source != null && source.isQuarantined();
+    }
+
+    /**
+     * Strict admission for expansion drawer callbacks only. Their private
+     * database may own previously placed stock even when no live DataSource
+     * has been published yet. A null owner therefore means NOT ready, never
+     * permission to place, break, hydrate or move drawer items.
+     *
+     * <p>Do not use this for original Networks features: when Networks
+     * Expansion is intentionally disabled, the normal DataSource is absent.
+     * No SQL, Bukkit lookup or filesystem access occurs in this hot-path test.
+     */
+    public static boolean isDrawerStorageUnavailable() {
+        DataSource source = Networks.getDataSource();
+        return source == null || !Networks.isDrawerRuntimeActive()
+            || !source.isDrawerRuntimeReady() || source.isQuarantined();
+    }
+
+    /** Pure volatile readiness observation. Never open JDBC from a place/tick/cargo callback. */
+    public boolean isDrawerRuntimeReady() {
+        return drawerRuntimeReady;
+    }
+
+    /** Retire gameplay first; the existing worker still owns all already-submitted writes. */
+    public void retireDrawerGameplayAdmission() {
+        drawerRuntimeReady = false;
+    }
+
+    private void requireIdentityAdmission() {
+        if (isQuarantined()) {
+            throw new IllegalStateException("Networks drawer database is quarantined; restart required");
         }
     }
 
     public boolean isOpen() {
+        if (isQuarantined()) {
+            return false;
+        }
         try {
             return connection != null && !connection.isClosed();
         } catch (SQLException exception) {
@@ -450,20 +541,33 @@ public final class DataSource implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        if (connection == null) {
-            return;
+        retireDrawerGameplayAdmission();
+        if (connection != null) {
+            try {
+                connection.close();
+                if (!connection.isClosed()) {
+                    logger.severe("Networks drawer connection is still open; exclusive owner retained.");
+                    return;
+                }
+                connection = null;
+            } catch (SQLException | RuntimeException exception) {
+                logger.severe("Failed to confirm Networks drawer database close; exclusive owner retained.");
+                Debug.trace(exception);
+                return;
+            }
         }
-        try {
-            connection.close();
-        } catch (SQLException exception) {
-            logger.warning("Failed to close the Networks drawer database cleanly.");
-            Debug.trace(exception);
-        } finally {
-            connection = null;
+        if (databaseLease != null) {
+            try {
+                databaseLease.close();
+                databaseLease = null;
+            } catch (IOException | RuntimeException exception) {
+                logger.severe("Failed to release Networks drawer database ownership; restart required.");
+                Debug.trace(exception);
+            }
         }
     }
 
-    private void connect() throws SQLException, ClassNotFoundException {
+    private void connect(StartupObservation startupObservation) throws SQLException, ClassNotFoundException {
         File dataFolder = Networks.getInstance().getDataFolder();
         if (!dataFolder.exists() && !dataFolder.mkdirs()) {
             throw new IllegalStateException(
@@ -471,9 +575,37 @@ public final class DataSource implements AutoCloseable {
         }
 
         Path dataPath = dataFolder.toPath();
+        // Acquire the cooperative owner before backup, opening SQLite or inspecting
+        // recovery receipts. Keep it through shutdown until JDBC closure is confirmed.
+        try {
+            databaseLease = DrawerDatabasePath.windows() && DrawerWindowsFile.localNtfs(dataPath)
+                ? DrawerDatabaseLease.acquire(dataPath, DrawerWindowsFile::identity)
+                : DrawerDatabaseLease.acquire(dataPath);
+        } catch (IOException exception) {
+            throw new SQLException("Could not acquire exclusive Networks drawer database ownership", exception);
+        }
+        // Refuse before backup, schema changes, journal replay or cache publication.
+        DrawerMaintenanceCompletionFence.requireClear(dataPath);
+        DrawerTextureStartupGuard.requireClear(dataPath);
+        startupObservation.verify();
         databaseFile = dataPath.resolve("CargoStorageUnits.db");
+        try {
+            DrawerDatabasePath.requireStartup(dataPath.toRealPath().resolve("CargoStorageUnits.db"));
+        } catch (IOException exception) {
+            throw new SQLException("Unsafe Networks drawer database or sidecar path", exception);
+        }
         recoveryJournalFile = DrawerRecoveryJournal.pathFor(dataPath);
         templateJournalFile = DrawerTemplateJournal.pathFor(dataPath);
+        try {
+            DrawerAmountStartupGate.requireSafePaths(recoveryJournalFile);
+            DrawerTemplateJournal.requireSafePaths(templateJournalFile);
+            if (!Networks.getInstance().getConfig().getBoolean("database.recovery-journal", true)
+                && !DrawerRecoveryJournal.read(recoveryJournalFile).isEmpty()) {
+                throw new IOException("Pending Networks drawer amounts require database.recovery-journal to be enabled");
+            }
+        } catch (IOException exception) {
+            throw new SQLException("Unsafe Networks drawer recovery startup; preserve the original receipts", exception);
+        }
         if (Networks.getInstance().getConfig().getBoolean("database.startup-backups.enabled", true)) {
             int retained = Math.max(1,
                 Networks.getInstance().getConfig().getInt("database.startup-backups.retained", 5));
@@ -492,6 +624,7 @@ public final class DataSource implements AutoCloseable {
 
         Class.forName("org.sqlite.JDBC");
         connection = DriverManager.getConnection("jdbc:sqlite:" + databaseFile);
+        DrawerSqlMaintenance.requireStartupClear(connection, databaseFile, databaseLease);
         try (Statement statement = connection.createStatement()) {
             statement.execute("PRAGMA foreign_keys = ON;");
             statement.execute("PRAGMA busy_timeout = 10000;");
@@ -527,49 +660,57 @@ public final class DataSource implements AutoCloseable {
     }
 
     private void createTable() throws SQLException {
-        boolean previousAutoCommit = connection.getAutoCommit();
-        connection.setAutoCommit(false);
-        try (Statement statement = connection.createStatement()) {
-            statement.execute(DataTables.CONTAINER_CREATION);
-            statement.execute(DataTables.ITEM_STACK_CREATION);
-            statement.execute(DataTables.ITEM_STORED_CREATION);
-            statement.execute(DataTables.ENVIRONMENT_CREATION);
+        DrawerStartupTransaction.execute(connection, () -> {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(DataTables.CONTAINER_CREATION);
+                statement.execute(DataTables.ITEM_STACK_CREATION);
+                statement.execute(DataTables.ITEM_STORED_CREATION);
+                statement.execute(DataTables.ENVIRONMENT_CREATION);
 
-            if (!hasIndex(DataTables.ITEM_STORED_UNIQUE_INDEX)) {
-                // Older Networks builds could write duplicate rows for one container/item pair.
-                // Merge them transactionally before adding the uniqueness guarantee.
-                statement.execute("DROP TABLE IF EXISTS Networks_ItemStored_Merged;");
-                statement.execute("CREATE TEMP TABLE Networks_ItemStored_Merged AS "
-                    + "SELECT ContainerID, ItemID, SUM(CAST(Amount AS INTEGER)) AS Amount "
-                    + "FROM " + DataTables.ITEM_STORED + " GROUP BY ContainerID, ItemID;");
-                statement.execute("DELETE FROM " + DataTables.ITEM_STORED + ";");
-                statement.execute("INSERT INTO " + DataTables.ITEM_STORED
-                    + " (ContainerID, ItemID, Amount) SELECT ContainerID, ItemID, Amount "
-                    + "FROM Networks_ItemStored_Merged;");
-                statement.execute("DROP TABLE Networks_ItemStored_Merged;");
+                // A pre-existing index does not establish that its textual keys or amounts
+                // can be represented by the runtime. Validate both indexed and legacy rows.
+                // Preserve canonical orphan references: initCounters reserves their IDs.
+                try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM main.ItemStored WHERE "
+                    + invalidFoldField("ContainerID") + " OR " + invalidFoldField("ItemID")
+                    + " OR " + invalidFoldField("Amount") + " LIMIT 1;")) {
+                    if (invalid.next()) {
+                        throw new SQLException("Invalid legacy Networks stock identity or amount; original rows retained");
+                    }
+                }
+                try (ResultSet invalid = statement.executeQuery("SELECT 1 FROM main.Container WHERE "
+                    + invalidFoldField("ContainerID") + " LIMIT 1;")) {
+                    if (invalid.next()) {
+                        throw new SQLException("Invalid Networks container identity; original rows retained");
+                    }
+                }
+
+                if (!DrawerStockIndexGuard.exists(connection)) {
+                    // Older Networks builds could write duplicate rows for one container/item pair.
+                    // Merge them transactionally before adding the uniqueness guarantee.
+                    // SQLite SUM can exceed the runtime int range.
+                    DrawerLegacyStockFold.fold(connection);
+                } else {
+                    // A correct unique index cannot prevent triggers or cascades from
+                    // changing another owner's stock during ordinary writes.
+                    DrawerLegacyStockFold.requireKnownSchema(connection);
+                }
+
+                statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS main." + DataTables.ITEM_STORED_UNIQUE_INDEX
+                    + " ON " + DataTables.ITEM_STORED + " (ContainerID, ItemID);");
+                if (!DrawerStockIndexGuard.exists(connection)) {
+                    throw new SQLException("Missing Networks stock uniqueness index after creation");
+                }
+                statement.execute("CREATE INDEX IF NOT EXISTS " + DataTables.CONTAINER_LOCATION_INDEX
+                    + " ON " + DataTables.CONTAINER + " (IsPlaced, LastLocation);");
             }
-
-            statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS " + DataTables.ITEM_STORED_UNIQUE_INDEX
-                + " ON " + DataTables.ITEM_STORED + " (ContainerID, ItemID);");
-            statement.execute("CREATE INDEX IF NOT EXISTS " + DataTables.CONTAINER_LOCATION_INDEX
-                + " ON " + DataTables.CONTAINER + " (IsPlaced, LastLocation);");
-            connection.commit();
-        } catch (SQLException exception) {
-            connection.rollback();
-            throw exception;
-        } finally {
-            connection.setAutoCommit(previousAutoCommit);
-        }
+        });
     }
 
-    private boolean hasIndex(@NotNull String indexName) throws SQLException {
-        String sql = "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ? LIMIT 1;";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, indexName);
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next();
-            }
-        }
+    private static String invalidFoldField(String column) {
+        // Only called for the three fixed historical CHAR columns, never external identifiers.
+        return column + " IS NULL OR typeof(" + column + ") <> 'text' OR "
+            + column + " COLLATE BINARY <> CAST(CAST(" + column + " AS INTEGER) AS TEXT) OR CAST("
+            + column + " AS INTEGER) NOT BETWEEN 0 AND 2147483647";
     }
 
     private void replayTemplateJournal() throws SQLException {
@@ -585,86 +726,13 @@ public final class DataSource implements AutoCloseable {
             throw new SQLException("Could not validate the Networks item-template recovery journal", exception);
         }
         if (!receipts.isEmpty()) {
-            persistTemplateRecords(receipts);
-            removeCommittedTemplates(receipts);
+            DrawerTemplatePersistence.persist(connection, receipts, true);
+            try {
+                DrawerTemplateJournal.retireStartup(templateJournalFile, receipts);
+            } catch (IOException exception) {
+                throw new SQLException("Could not retire verified Networks startup item-template receipts", exception);
+            }
             logger.info("Recovered " + receipts.size() + " exact Networks drawer item-template receipt(s).");
-        }
-    }
-
-    private void persistTemplateRecords(Map<Integer, String> receipts) throws SQLException {
-        if (!connection.getAutoCommit()) {
-            throw new SQLException("Networks item-template persistence requires its own transaction");
-        }
-        int previousSynchronous;
-        try (Statement statement = connection.createStatement();
-             ResultSet result = statement.executeQuery("PRAGMA synchronous;")) {
-            if (!result.next()) {
-                throw new SQLException("Could not read SQLite durability mode");
-            }
-            previousSynchronous = result.getInt(1);
-        }
-        // SQLite NORMAL may leave the newest WAL commit only in the OS cache.
-        // Force identity commits before discarding their already-forced receipt.
-        try (Statement statement = connection.createStatement()) {
-            statement.execute("PRAGMA synchronous = FULL;");
-        }
-        try {
-            connection.setAutoCommit(false);
-            try (PreparedStatement select = connection.prepareStatement(
-                     "SELECT Item FROM " + DataTables.ITEM_STACK + " WHERE ItemID = ?;");
-                 PreparedStatement insert = connection.prepareStatement(
-                     "INSERT INTO " + DataTables.ITEM_STACK + " (ItemID, Item) VALUES (?,?);")) {
-                boolean inserted = false;
-                for (Map.Entry<Integer, String> receipt : receipts.entrySet()) {
-                    select.setInt(1, receipt.getKey());
-                    boolean exists;
-                    try (ResultSet row = select.executeQuery()) {
-                        exists = row.next();
-                        if (exists && !receipt.getValue().equals(row.getString(1))) {
-                            throw new SQLException("Conflicting Networks drawer item identity " + receipt.getKey()
-                                + "; original SQL and journal bytes have been preserved");
-                        }
-                    }
-                    if (!exists) {
-                        insert.setInt(1, receipt.getKey());
-                        insert.setString(2, receipt.getValue());
-                        insert.executeUpdate();
-                        inserted = true;
-                        // An INSERT trigger or storage fault must not replace the
-                        // identity while still reporting a successful SQL write.
-                        try (ResultSet row = select.executeQuery()) {
-                            if (!row.next() || !receipt.getValue().equals(row.getString(1))) {
-                                throw new SQLException("Networks drawer item-template readback failed for "
-                                    + receipt.getKey());
-                            }
-                        }
-                    }
-                }
-                connection.commit();
-                connection.setAutoCommit(true);
-                if (!inserted) {
-                    // A read-only replay commit does not fsync an earlier WAL write.
-                    // Checkpoint identical existing rows before releasing their receipt.
-                    try (Statement checkpoint = connection.createStatement();
-                         ResultSet result = checkpoint.executeQuery("PRAGMA wal_checkpoint(FULL);")) {
-                        if (!result.next() || result.getInt(1) != 0) {
-                            throw new SQLException("Could not checkpoint recovered Networks item identities");
-                        }
-                    }
-                }
-            } catch (SQLException exception) {
-                try {
-                    if (!connection.getAutoCommit()) connection.rollback();
-                } catch (SQLException rollback) {
-                    exception.addSuppressed(rollback);
-                }
-                throw exception;
-            }
-        } finally {
-            connection.setAutoCommit(true);
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("PRAGMA synchronous = " + previousSynchronous + ';');
-            }
         }
     }
 
@@ -678,30 +746,12 @@ public final class DataSource implements AutoCloseable {
         }
     }
 
-    private void loadItemMap() {
-        executeQuery("SELECT Item, ItemID FROM " + DataTables.ITEM_STACK + ";", result -> {
-            try {
-                while (result.next()) {
-                    itemMap.put(result.getInt("ItemID"), getItemStack(result.getString("Item")));
-                }
-            } catch (SQLException | IOException | ClassNotFoundException exception) {
-                logger.warning(Lang.getString("messages.data-saving.error-occurred-when-loading-itemstack"));
-                Debug.trace(exception);
-            }
-        });
+    private void loadItemMap() throws SQLException {
+        itemMap.putAll(DrawerStartupSnapshot.templates(connection, DataSource::getItemStack));
     }
 
-    private void loadEnvironment() {
-        executeQuery("SELECT VarName, VarValue FROM " + DataTables.ENVIRONMENT + ";", result -> {
-            try {
-                while (result.next()) {
-                    environment.put(result.getString(1), result.getString(2));
-                }
-            } catch (SQLException exception) {
-                logger.warning(Lang.getString("messages.data-saving.error-occurred-when-loading-environment-var"));
-                Debug.trace(exception);
-            }
-        });
+    private void loadEnvironment() throws SQLException {
+        environment.putAll(DrawerStartupSnapshot.environment(connection));
     }
 
     private void initCounters() throws SQLException {
@@ -777,7 +827,7 @@ public final class DataSource implements AutoCloseable {
         Networks.getQueryQueue().scheduleUpdate(() -> {
             String sql = "INSERT INTO " + DataTables.ENVIRONMENT
                 + " (VarName, VarValue) VALUES (?, ?) ON CONFLICT(VarName) DO UPDATE SET VarValue = excluded.VarValue;";
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (PreparedStatement statement = runtimeTransaction.requireIdle(connection).prepareStatement(sql)) {
                 statement.setString(1, key);
                 statement.setInt(2, value);
                 statement.executeUpdate();
@@ -790,23 +840,18 @@ public final class DataSource implements AutoCloseable {
         });
     }
 
-    private @NotNull ConcurrentHashMap<Integer, ItemContainer> loadStoredItems(int containerId) {
+    private @NotNull ConcurrentHashMap<Integer, ItemContainer> loadStoredItems(int containerId) throws SQLException {
+        // Never publish a partial balance after a cursor failure or an unresolved template.
+        // The original SQL rows remain reserved for recovery.
+        Map<Integer, Integer> snapshot = DrawerStartupSnapshot.stock(connection, containerId, itemMap);
         ConcurrentHashMap<Integer, ItemContainer> stored = new ConcurrentHashMap<>();
-        String sql = "SELECT ItemID, Amount FROM " + DataTables.ITEM_STORED + " WHERE ContainerID = ?;";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setInt(1, containerId);
-            try (ResultSet result = statement.executeQuery()) {
-                while (result.next()) {
-                    int itemId = result.getInt("ItemID");
-                    ItemStack item = itemMap.get(itemId);
-                    if (item != null) {
-                        stored.put(itemId, new ItemContainer(itemId, item, result.getInt("Amount")));
-                    }
-                }
+        for (Map.Entry<Integer, Integer> entry : snapshot.entrySet()) {
+            int itemId = entry.getKey();
+            ItemStack item = itemMap.get(itemId);
+            if (item == null) {
+                throw new SQLException("Networks drawer template disappeared during load: " + itemId);
             }
-        } catch (SQLException exception) {
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-loading-storage"));
-            Debug.trace(exception);
+            stored.put(itemId, new ItemContainer(itemId, item, entry.getValue()));
         }
         return stored;
     }
@@ -834,13 +879,4 @@ public final class DataSource implements AutoCloseable {
         }
     }
 
-    private void executeQuery(@NotNull String sql, @NotNull Consumer<ResultSet> usage) {
-        try (Statement statement = connection.createStatement();
-             ResultSet result = statement.executeQuery(sql)) {
-            usage.accept(result);
-        } catch (SQLException exception) {
-            logger.warning(Lang.getString("messages.data-saving.error-occurred-when-executing-query"));
-            Debug.trace(exception);
-        }
-    }
 }
