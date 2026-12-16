@@ -1,6 +1,10 @@
 package io.github.sefiraat.networks.utils.datatypes;
 
 import com.jeff_media.morepersistentdatatypes.DataType;
+import io.github.sefiraat.networks.Networks;
+import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
+import io.github.sefiraat.networks.utils.Keys;
+import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -20,12 +24,78 @@ import java.util.function.UnaryOperator;
  * existing payload into a newly serialized QuantumCache. The caller must own
  * and journal the entire outer stack and compare its exact live before-image.
  */
-final class PortableQuantumTextureRefresh {
+public final class PortableQuantumTextureRefresh {
     enum Status { NOT_APPLICABLE, NO_CHANGE, DEFERRED, READY }
 
     record Result(Status status, @Nullable ItemStack candidate) {}
 
     private PortableQuantumTextureRefresh() {}
+
+    /**
+     * Optional Legacy bridge. The caller supplies a detached, registered owner and a
+     * single-template numeric policy. Null means preserve the complete owner.
+     * Returning the input means the stored template is already current.
+     */
+    public static @Nullable ItemStack prepareForDoctor(ItemStack outer, UnaryOperator<ItemStack> authorize) {
+        try {
+            Networks plugin = Networks.getInstance();
+            if (plugin == null || !plugin.isEnabled() || Networks.isDrawerMaintenanceOnly()
+                    || outer == null || outer.getAmount() != 1
+                    || !(SlimefunItem.getByItem(outer) instanceof NetworkQuantumStorage storage)
+                    || storage.getAddon() != plugin || storage.isDisabled()
+                    || storage.getItem().getType() != outer.getType()) return null;
+
+            var keys = List.of(Keys.QUANTUM_STORAGE_INSTANCE, Keys.QUANTUM_STORAGE_INSTANCE2,
+                Keys.QUANTUM_STORAGE_INSTANCE3);
+            var root = outer.getItemMeta().getPersistentDataContainer();
+            var owners = present(root, keys);
+            if (owners.size() != 1 || hasMoverData(root)) return null;
+            var payload = root.get(owners.getFirst(), PersistentDataType.TAG_CONTAINER);
+            if (payload == null || hasMoverData(payload) || !validLedger(payload)) return null;
+
+            Result result = prepare(outer, keys, List.of(Keys.ITEM, Keys.ITEM2, Keys.ITEM3), item -> {
+                var meta = item.getItemMeta();
+                if (item.getAmount() != 1 || meta == null || hasMoverData(meta.getPersistentDataContainer())
+                        || !present(meta.getPersistentDataContainer(), keys).isEmpty()) return null;
+                return authorize.apply(item);
+            });
+            if (plugin != Networks.getInstance() || !plugin.isEnabled() || Networks.isDrawerMaintenanceOnly()) return null;
+            return result.status() == Status.NO_CHANGE ? outer : result.candidate();
+        } catch (RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    private static boolean hasMoverData(PersistentDataContainer data) {
+        // An interrupted transfer may leave only its receipt or direction key.
+        return data.getKeys().stream().anyMatch(key -> key.getKey().startsWith("item_mover_"));
+    }
+
+    private static boolean validLedger(PersistentDataContainer data) {
+        var amount = present(data, List.of(Keys.AMOUNT, Keys.AMOUNT2, Keys.AMOUNT3));
+        var limit = present(data, List.of(Keys.MAX_AMOUNT, Keys.MAX_AMOUNT2, Keys.MAX_AMOUNT3));
+        var flags = present(data, List.of(Keys.VOID, Keys.VOID2, Keys.VOID3));
+        if (amount.size() != 1 || limit.size() != 1 || flags.size() > 1) return false;
+        long count = ledgerValue(data, amount.getFirst());
+        long capacity = ledgerValue(data, limit.getFirst());
+        return count > 0 && count <= capacity && capacity <= NetworkQuantumStorage.MAX_AMOUNT
+                && count == Keys.getAmountLong(data)
+                && capacity == Keys.getMaxAmount(data)
+                && (flags.isEmpty() || validFlag(data, flags.getFirst()))
+                && validFlag(data, Keys.SUPPORTS_CUSTOM_MAX_AMOUNT);
+    }
+
+    private static long ledgerValue(PersistentDataContainer data, NamespacedKey key) {
+        if (data.has(key, PersistentDataType.LONG)) return data.get(key, PersistentDataType.LONG);
+        if (data.has(key, PersistentDataType.INTEGER)) return data.get(key, PersistentDataType.INTEGER);
+        return -1L;
+    }
+
+    private static boolean validFlag(PersistentDataContainer data, NamespacedKey key) {
+        if (!data.has(key)) return true;
+        Byte flag = data.get(key, PersistentDataType.BYTE);
+        return flag != null && (flag == 0 || flag == 1);
+    }
 
     // Lists include current and historical aliases. Equal namespace keys are
     // de-duplicated; two different present keys are ambiguous, even if one

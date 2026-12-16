@@ -15,8 +15,18 @@ A successful metadata comparison alone cannot establish that a backup will resto
 - The repository restart probe retains the original extension layout to check refusal on platforms where it reorders. A separate stable extension key exercises successful preparation and checks exact backup and candidate bytes across JVMs.
 - Additional local synthetic tests used registered tier 14 storage and copper wire on Paper 26.3 build 277 and 26.4 build 64. Each passed 30 initial checks and 13 checks in a fresh JVM. Four stable alias combinations preserved the amount, limit, flags and model tails. In eight extension layouts per boot, four round-tripped exactly and four were deferred. No player inventory or database was migrated.
 
-## Before live integration
+## Paired auto update on the development branches
 
-Require a verified registered owner, the core numeric plan, a durable full-stack journal and an exact comparison on the owning scheduler before writing. Bound the native codec work per tick and measure it under load. Do not touch unresolved ItemMover receipts or unknown private storage.
+The optional public `prepareForDoctor` entry point accepts one detached tier item in a normal Networks boot. It resolves the registered Networks storage, checks both ledger widths against the regular reader, rejects multiple aliases, invalid flags, unresolved Item Mover keys, stacked owners and balances outside the legal range. The caller supplies the model decision. Only a verified candidate can reach the core journal. A missing or older plugin keeps contents protected.
 
-Placed storage needs separate tests for the cache lifecycle lock, menu slots, saved amount, void and custom capacity fields, both ticker modes, deposits, withdrawals, stale owners and restart recovery. Portable tests do not qualify placed storage or establish live server TPS.
+The paired Slimefun Legacy branch `feat/doctor-portable-quantum-84` uses this method only in a one-time `/sf doctor update auto` pass. It checks the full original image, forces its journal, and recomputes the decision on the slot owner before publishing. The addon cannot write a live inventory through this interface.
+
+### Local verification
+
+- Networks base `1892fb654933e82d798b6f0ecc66b764ef1833b9` with preparer blob `61ca3081c5998145952ffc36ff83b9f19a3fa870`. Candidate SHA-256 `0ac410a2e34476fe63bbe2da2a46d5378efdd37e19469602fee8fe05c30722fd`.
+- Core base `f9017976f653651406267cc7ad51a50ae6ff2cf1` with the paired branch changes. Candidate SHA-256 `6a9fe7cd002ac2ed0b1d6e435e4dde1b904f36e0d780283f778a59c9fc7210d9`.
+- In an isolated Paper 26.4 build 64 server, two non-operator test clients each held a current and a historical portable owner across player and Ender Chest slots. A barrel contained two eligible owners, one unstable owner and ordinary diamonds. The actual auto command updated six eligible items with zero failures. All six original images were verified in the journal. Both clients rejoined after a separate JVM restart and all checked quantities, model lanes, private data and unchanged items passed. The optional guide plugin was absent from this run.
+
+### Remaining limits
+
+This is a test branch. No live AlbionMC migration or production TPS measurement was performed. Placed storage needs separate tests for cache locking, menu slots, saved amount, void and custom capacity fields, both ticker modes, deposits, withdrawals, stale owners and restart recovery. Offline files, nested containers, managed shops, Folia and maintenance-only mode are outside the portable bridge.

@@ -9,6 +9,7 @@ import io.github.sefiraat.networks.slimefun.NetworkSlimefunItems;
 import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
 import io.github.sefiraat.networks.slimefun.network.QuantumCacheLifecycle;
 import io.github.sefiraat.networks.utils.Keys;
+import io.github.sefiraat.networks.utils.datatypes.PortableQuantumTextureRefresh;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.lang.reflect.Method;
 import java.lang.reflect.InvocationTargetException;
@@ -802,6 +803,44 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 && "inner-owner".equals(token.getItemMeta().getPersistentDataContainer()
                     .get(extra, PersistentDataType.STRING)),
             "Portable template lost protected model lanes or PDC");
+        // The public owner boundary additionally requires an actual registered
+        // portable item, a unique ledger and no pending Item Mover contents.
+        require(PortableQuantumTextureRefresh.prepareForDoctor(original, update) == null,
+            "Unregistered chest was accepted as a Quantum Storage owner");
+        ItemStack registered = ItemStack.deserializeBytes(
+            NetworkSlimefunItems.NETWORK_QUANTUM_STORAGE_14.getItem().serializeAsBytes());
+        registered.editMeta(meta -> {
+            var data = meta.getPersistentDataContainer();
+            data.remove(current);
+            data.set(legacy, PersistentDataType.TAG_CONTAINER, payload);
+        });
+        byte[] snapshot = registered.serializeAsBytes();
+        require(PortableQuantumTextureRefresh.prepareForDoctor(registered, UnaryOperator.identity()) == registered
+                && Arrays.equals(snapshot, registered.serializeAsBytes()),
+            "Registered portable owner did not preserve its canonical template");
+        for (String reason : List.of("duplicate", "over-limit", "bad-void", "mover", "pending", "oversized", "stacked")) {
+            ItemStack rejected = registered.clone();
+            if ("stacked".equals(reason)) rejected.setAmount(2);
+            rejected.editMeta(meta -> {
+                var data = meta.getPersistentDataContainer();
+                var ledger = data.get(legacy, PersistentDataType.TAG_CONTAINER);
+                switch (reason) {
+                    case "duplicate" -> ledger.set(Keys.AMOUNT, PersistentDataType.LONG, 17L);
+                    case "over-limit" -> ledger.set(limit, PersistentDataType.LONG, 16L);
+                    case "bad-void" -> ledger.set(voidKey, PersistentDataType.BYTE, (byte) 2);
+                    case "mover" -> data.set(Keys.ITEM_MOVER_AMOUNT, PersistentDataType.INTEGER, 1);
+                    case "pending" -> data.set(new NamespacedKey("networks", "item_mover_pending_transfer"),
+                        PersistentDataType.STRING, "unresolved");
+                    case "oversized" -> ledger.set(limit, PersistentDataType.LONG, NetworkQuantumStorage.MAX_AMOUNT + 1);
+                }
+                data.set(legacy, PersistentDataType.TAG_CONTAINER, ledger);
+            });
+            byte[] untouched = rejected.serializeAsBytes();
+            require(PortableQuantumTextureRefresh.prepareForDoctor(rejected, value -> {
+                throw new AssertionError("Invalid ledger reached the model policy: " + reason);
+            }) == null && Arrays.equals(untouched, rejected.serializeAsBytes()),
+                "Unsafe registered owner was accepted or modified: " + reason);
+        }
         Object again = prepare.invoke(null, repaired, ownerKeys, itemKeys, update);
         require("NO_CHANGE".equals(status.invoke(again).toString()), "Portable migration is not idempotent");
         Object refused = prepare.invoke(null, original, ownerKeys, itemKeys,
