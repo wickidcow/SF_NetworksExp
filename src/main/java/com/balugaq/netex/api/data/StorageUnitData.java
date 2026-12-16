@@ -815,7 +815,10 @@ public class StorageUnitData {
                 if (storedItems.get(source.getId()) != source || source.getAmount() <= 0) return 0;
                 int before = source.getAmount();
                 ItemStack identity = source.getSample();
+                ItemStack sample = source.getSampleDirectly();
+                if (identity == sample || !sample.equals(identity)) return 0;
                 ItemStack offered = identity.clone();
+                if (offered == identity || offered == sample || !identity.equals(offered)) return 0;
                 int planned = Math.min(before, requested);
                 offered.setAmount(planned);
                 BooleanSupplier sourceUnchanged = () -> storedItems.get(source.getId()) == source
