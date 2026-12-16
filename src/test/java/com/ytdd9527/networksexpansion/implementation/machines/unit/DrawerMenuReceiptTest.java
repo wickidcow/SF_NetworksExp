@@ -153,6 +153,55 @@ class DrawerMenuReceiptTest {
         }
     }
 
+    @Test void withdrawalCannotGrowLiveStackThroughAnAliasedClone() {
+        ItemStack live = spy(template.asQuantity(59));
+        doReturn(live).when(live).clone();
+        inventory[0] = live;
+        click(false, true, template);
+        assertEquals(59, live.getAmount());
+        assertEquals(13, drawer.getTotalAmount());
+        verify(playerInventory, never()).setItem(anyInt(), nullable(ItemStack.class));
+    }
+
+    @Test void withdrawalCannotReuseTheBeforeImageAsItsWorkingCopy() {
+        ItemStack snapshot = spy(template.asQuantity(59));
+        doReturn(snapshot).when(snapshot).clone();
+        ItemStack live = spy(template.asQuantity(59));
+        doReturn(snapshot).when(live).clone();
+        doReturn(live).when(playerInventory).getItem(0);
+        click(false, true, template);
+        assertEquals(59, snapshot.getAmount());
+        assertEquals(13, drawer.getTotalAmount());
+        verify(playerInventory, never()).setItem(anyInt(), nullable(ItemStack.class));
+    }
+
+    @Test void withdrawalCannotResizeTheStoredSample() {
+        ItemStack sample = spy(template.clone());
+        doReturn(sample).when(sample).clone();
+        ItemContainer source = mock(ItemContainer.class);
+        when(source.getId()).thenReturn(3);
+        when(source.getAmount()).thenReturn(13);
+        when(source.getSample()).thenReturn(sample);
+        when(source.getSampleDirectly()).thenReturn(sample);
+        drawer.getStoredItemsMap().put(3, source);
+        assertEquals(0, DrawerMenuTransfer.withdraw(drawer, location, source, 13, player, () -> true));
+        assertEquals(1, sample.getAmount());
+        verify(source, never()).setAmount(anyInt());
+        assertEquals(0, playerItems());
+    }
+
+    @Test void depositRequiresADetachedSourceForCursorAndInventory() {
+        ItemStack live = spy(template.asQuantity(11));
+        doReturn(live).when(live).clone();
+        cursor.set(live);
+        inventory[9] = live;
+        assertEquals(0, DrawerMenuTransfer.depositCursor(drawer, location, player, () -> true));
+        assertEquals(0, DrawerMenuTransfer.depositInventory(drawer, location, player, template, () -> true));
+        assertEquals(13, drawer.getTotalAmount());
+        verify(player, never()).setItemOnCursor(nullable(ItemStack.class));
+        verify(playerInventory, never()).setItem(anyInt(), nullable(ItemStack.class));
+    }
+
     @Test void normalWithdrawalPreservesAllThirteenItemsAndPdc() {
         click(false, true, template);
         assertEquals(0, drawer.getTotalAmount());

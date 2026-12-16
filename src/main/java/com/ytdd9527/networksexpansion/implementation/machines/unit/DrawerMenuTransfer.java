@@ -29,6 +29,7 @@ final class DrawerMenuTransfer {
         ItemStack live = player.getItemOnCursor();
         if (empty(live) || !attached.getAsBoolean()) return 0;
         ItemStack original = live.clone();
+        if (original == live || !live.equals(original)) return 0;
         return drawer.depositFromVerifiedSource(location, original, false, true,
             (consumed, destinationUnchanged) -> debit(player::getItemOnCursor, player::setItemOnCursor,
                 original, consumed, attached, destinationUnchanged));
@@ -45,6 +46,7 @@ final class DrawerMenuTransfer {
             ItemStack live = inventory.getItem(slot);
             if (empty(live) || !StackUtils.itemsMatch(live, template)) continue;
             ItemStack original = live.clone();
+            if (original == live || !live.equals(original)) continue;
             final int sourceSlot = slot;
             consumed += drawer.depositFromVerifiedSource(location, original, true, false,
                 (amount, destinationUnchanged) -> debit(() -> inventory.getItem(sourceSlot),
@@ -84,8 +86,14 @@ final class DrawerMenuTransfer {
         ItemStack[] expected = new ItemStack[size];
         for (int slot = 0; slot < size; slot++) {
             ItemStack actual = inventory.getItem(slot);
-            before[slot] = empty(actual) ? null : actual.clone();
-            expected[slot] = before[slot] == null ? null : before[slot].clone();
+            if (empty(actual)) continue;
+            // Planning changes amounts in place. Neither live stock nor the receipt may be writable here.
+            ItemStack snapshot = actual.clone();
+            if (snapshot == actual || !actual.equals(snapshot)) return 0;
+            ItemStack working = snapshot.clone();
+            if (working == actual || working == snapshot || !snapshot.equals(working)) return 0;
+            before[slot] = snapshot;
+            expected[slot] = working;
         }
 
         int remaining = offered.getAmount();
