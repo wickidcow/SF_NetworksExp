@@ -59,8 +59,13 @@ final class DrawerMenuTransfer {
     private static boolean debit(Supplier<ItemStack> reader, Consumer<ItemStack> writer,
         ItemStack original, int amount, BooleanSupplier attached, BooleanSupplier destinationUnchanged) {
         if (amount <= 0 || amount > original.getAmount()) return false;
-        ItemStack updated = amount == original.getAmount() ? null : original.asQuantity(original.getAmount() - amount);
-        if (updated != null) updated = ItemStackUtil.getCleanItem(updated);
+        int remaining = original.getAmount() - amount;
+        ItemStack updated = remaining == 0 ? null : original;
+        if (updated != null) {
+            updated = ItemStackUtil.getCleanItem(updated);
+            if (!original.equals(updated)) return false;
+            updated.setAmount(remaining);
+        }
         if (!attached.getAsBoolean() || !destinationUnchanged.getAsBoolean()
             || !same(original, reader.get())) return false;
         Throwable writeFailure = null;
@@ -71,7 +76,10 @@ final class DrawerMenuTransfer {
         }
         ItemStack actual = reader.get();
         if (same(original, actual)) return false;
-        if (!same(updated, actual) || !attached.getAsBoolean() || !destinationUnchanged.getAsBoolean()) {
+        // The setter can mutate its argument. Verify against the retained source and planned count.
+        boolean exact = remaining == 0 ? empty(actual)
+            : !empty(actual) && actual.getAmount() == remaining && original.isSimilar(actual);
+        if (!exact || !attached.getAsBoolean() || !destinationUnchanged.getAsBoolean()) {
             throw new IllegalStateException("Drawer GUI source debit has no exact live-slot receipt", writeFailure);
         }
         return true;
@@ -115,8 +123,12 @@ final class DrawerMenuTransfer {
             expected[slot] = offered.asQuantity(add);
             remaining -= add;
         }
+        // Prepare separate setter arguments before the first write. Retain the original plan for readback.
+        ItemStack[] writes = new ItemStack[size];
         for (int slot = 0; slot < size; slot++) {
-            if (expected[slot] != null) expected[slot] = ItemStackUtil.getCleanItem(expected[slot]);
+            if (same(before[slot], expected[slot])) continue;
+            writes[slot] = ItemStackUtil.getCleanItem(expected[slot]);
+            if (!same(expected[slot], writes[slot])) return 0;
         }
         if (remaining == offered.getAmount() || !attached.getAsBoolean() || !sourceUnchanged.getAsBoolean()) return 0;
         for (int slot = 0; slot < size; slot++) {
@@ -131,7 +143,7 @@ final class DrawerMenuTransfer {
                 throw new IllegalStateException("Drawer GUI destination changed before its next slot write");
             }
             try {
-                inventory.setItem(slot, expected[slot]);
+                inventory.setItem(slot, writes[slot]);
             } catch (RuntimeException | LinkageError failure) {
                 writeFailure = failure;
                 break;

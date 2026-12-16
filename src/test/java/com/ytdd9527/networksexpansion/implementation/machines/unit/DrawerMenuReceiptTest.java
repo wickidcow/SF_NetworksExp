@@ -202,6 +202,49 @@ class DrawerMenuReceiptTest {
         verify(playerInventory, never()).setItem(anyInt(), nullable(ItemStack.class));
     }
 
+    @Test void cursorSetterCannotChangeTheExpectedRemainder() {
+        drawer.getStoredItemsMap().get(3).setAmount(250);
+        cursor.set(template.asQuantity(11));
+        doAnswer(call -> {
+            ItemStack supplied = call.getArgument(0);
+            supplied.setAmount(2);
+            cursor.set(supplied);
+            return null;
+        }).when(player).setItemOnCursor(any(ItemStack.class));
+        assertThrows(IllegalStateException.class,
+            () -> DrawerMenuTransfer.depositCursor(drawer, location, player, () -> true));
+        assertEquals(250, drawer.getTotalAmount());
+        assertTrue(drawer.hasUnverifiedSourceTransfer());
+    }
+
+    @Test void inventorySetterCannotSubstituteAnotherOwnerDuringWithdrawal() {
+        doAnswer(call -> {
+            ItemStack supplied = call.getArgument(1);
+            supplied.editMeta(meta -> meta.getPersistentDataContainer().set(OWNER, PersistentDataType.STRING, "B"));
+            inventory[0] = supplied;
+            return null;
+        }).when(playerInventory).setItem(eq(0), any(ItemStack.class));
+        ItemContainer source = drawer.getStoredItemsMap().get(3);
+        assertThrows(IllegalStateException.class,
+            () -> DrawerMenuTransfer.withdraw(drawer, location, source, 13, player, () -> true));
+        assertEquals(13, drawer.getTotalAmount());
+        assertTrue(drawer.hasUnverifiedSourceTransfer());
+    }
+
+    @Test void setterMayConsumeItsArgumentAfterInstallingAnExactCopy() {
+        doAnswer(call -> {
+            ItemStack supplied = call.getArgument(1);
+            inventory[0] = supplied.clone();
+            supplied.setAmount(0);
+            return null;
+        }).when(playerInventory).setItem(eq(0), any(ItemStack.class));
+        ItemContainer source = drawer.getStoredItemsMap().get(3);
+        assertEquals(13, DrawerMenuTransfer.withdraw(drawer, location, source, 13, player, () -> true));
+        assertEquals(0, drawer.getTotalAmount());
+        assertEquals(13, playerItems());
+        assertFalse(drawer.hasUnverifiedSourceTransfer());
+    }
+
     @Test void normalWithdrawalPreservesAllThirteenItemsAndPdc() {
         click(false, true, template);
         assertEquals(0, drawer.getTotalAmount());
