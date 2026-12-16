@@ -23,7 +23,8 @@ final class DrawerQuantumWithdrawalReceipt {
     static int transfer(BlockMenu menu, int destinationSlot, Location location, StorageUnitData drawer,
         ItemContainer source, ItemStack observedQuantum, long defaultLimit, BooleanSupplier attached) {
         ItemStack original = observedQuantum.clone();
-        if (original.getAmount() != 1 || !attached.getAsBoolean()
+        if (original == observedQuantum || !observedQuantum.equals(original)
+            || original.getAmount() != 1 || !attached.getAsBoolean()
             || !original.equals(menu.getItemInSlot(destinationSlot))) {
             return 0;
         }
@@ -55,6 +56,10 @@ final class DrawerQuantumWithdrawalReceipt {
                 ItemStack updated;
                 try {
                     updated = original.clone();
+                    // Preparing metadata must not edit the live slot or its before-image.
+                    if (updated == original || updated == observedQuantum || !original.equals(updated)) {
+                        return refuseUnchangedDestination(menu, destinationSlot, original);
+                    }
                     ItemMeta meta = updated.getItemMeta();
                     DataTypeMethods.setCustom(meta, Keys.QUANTUM_STORAGE_INSTANCE,
                         PersistentQuantumStorageType.TYPE, revised);
