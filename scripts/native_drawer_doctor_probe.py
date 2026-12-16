@@ -230,7 +230,11 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
     require(not re.search(r"\bERROR\b|SQLITE_CONSTRAINT|unclean database shutdown|Accessing poi chunk off-main",
                           output, re.IGNORECASE), f"Native {stage} contains runtime errors, including shutdown")
     if item_update and stage == "seed":
-        require("Item update preview | scanned " in output and "Private Networks drawer templates are excluded" in output,
+        for phase, updated in (("preview", 0), ("repair", 1)):
+            require(re.search(rf"Item update {phase} [|] scanned [1-9][0-9]* [|] candidates 1 [|] updated {updated} "
+                              r"[|] protected [0-9]+ [|] failures 0", output),
+                    f"Ordinary inventory {phase} counts differ")
+        require("Private Networks drawer templates are excluded" in output,
                 "Server preview did not report drawer coverage")
     if stage == "repair":
         operation = "item update" if item_update else "numeric"

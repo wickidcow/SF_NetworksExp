@@ -47,6 +47,8 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private boolean created;
     private boolean seeded;
     private boolean started;
+    private boolean inventoryUpdateStarted;
+    private byte[] chestBefore;
     private boolean requested;
     private boolean legacyCodecChecked;
     private String phase;
@@ -119,6 +121,19 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         }.runTaskTimer(this, 40L, 5L);
     }
 
+    private ItemStack chestItem() {
+        var block = placed().clone().add(5, 0, 0).getBlock();
+        require(block.getState() instanceof org.bukkit.block.Chest, "Scan control chest missing");
+        return ((org.bukkit.block.Chest) block.getState()).getBlockInventory().getItem(0);
+    }
+
+    private void verifyChest() {
+        ItemStack expected = registered(WIRE, WIRE_MODEL);
+        expected.setAmount(17);
+        require(Arrays.equals(expected.serializeAsBytes(), chestItem().serializeAsBytes()),
+            "Ordinary inventory update did not preserve all 17 items and approved metadata");
+    }
+
     private boolean seed() throws Exception {
         require(!DataSource.isDrawerStorageUnavailable(), "Normal startup did not admit storage");
         var definition = SlimefunItem.getById(DRAWER);
@@ -143,6 +158,14 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             require(DataSource.getItemStack(DataSource.getBase64String(old)).getItemMeta()
                     .getCustomModelDataComponent().getFloats().equals(HISTORICAL),
                 "Historical model already normalized before database seed");
+            if (ITEM_UPDATE) {
+                var block = placed().clone().add(5, 0, 0).getBlock();
+                require(block.getType().isAir(), "Scan control would replace an existing block");
+                block.setType(Material.CHEST);
+                ItemStack control = old.asQuantity(17);
+                chestBefore = control.serializeAsBytes();
+                ((org.bukkit.block.Chest) block.getState()).getBlockInventory().setItem(0, control);
+            }
             ItemStack canonical = registered(STEEL, STEEL_MODEL);
             ItemStack vanilla = new ItemStack(Material.DIAMOND);
             var owner = Bukkit.getOfflinePlayer(OWNER);
@@ -182,6 +205,14 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
                 return false;
             }
             if (doctor.isSweepActive()) return false;
+            if (!inventoryUpdateStarted) {
+                require(Arrays.equals(chestBefore, chestItem().serializeAsBytes()), "Preview changed chest contents");
+                require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "sf doctor update auto"),
+                    "Inventory repair command unavailable");
+                inventoryUpdateStarted = true;
+                return false;
+            }
+            verifyChest();
         }
         require(!Networks.getDataSource().isQuarantined(), "Seed SQL quarantined");
         return true;
@@ -246,6 +277,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
                 && second.getSizeType() == StorageUnitType.END_GAME_MAX, "Drawer tier changed");
         require(first.getStoredItemsMap().size() == 2 && second.getStoredItemsMap().size() == 2,
             "Stored item IDs changed");
+        if (ITEM_UPDATE) verifyChest();
         require(first.getStoredItemsMap().get(id("wire")).getAmount() == BIG, "Maximum balance changed");
         require(second.getStoredItemsMap().get(id("wire")).getAmount() == SECOND, "Portable balance changed");
         require(first.getStoredItemsMap().get(id("steel")).getAmount() == CONTROL, "Canonical balance changed");
