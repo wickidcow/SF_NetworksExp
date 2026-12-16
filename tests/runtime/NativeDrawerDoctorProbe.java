@@ -18,6 +18,8 @@ import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
@@ -121,16 +123,22 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         }.runTaskTimer(this, 40L, 5L);
     }
 
-    private ItemStack chestItem() {
+    private ItemStack chestItem(int slot) {
         var block = placed().clone().add(5, 0, 0).getBlock();
         require(block.getState() instanceof org.bukkit.block.Chest, "Scan control chest missing");
-        return ((org.bukkit.block.Chest) block.getState()).getBlockInventory().getItem(0);
+        return ((org.bukkit.block.Chest) block.getState()).getBlockInventory().getItem(slot);
     }
 
-    private void verifyChest() {
+    private void verifyProtectedItem() throws Exception {
+        require(Arrays.equals(Files.readAllBytes(file("protected.bin")), chestItem(1).serializeAsBytes()),
+            "Server scan or maintenance changed an owner-bound item");
+    }
+
+    private void verifyChest() throws Exception {
+        verifyProtectedItem();
         ItemStack expected = registered(WIRE, WIRE_MODEL);
         expected.setAmount(17);
-        require(Arrays.equals(expected.serializeAsBytes(), chestItem().serializeAsBytes()),
+        require(Arrays.equals(expected.serializeAsBytes(), chestItem(0).serializeAsBytes()),
             "Ordinary inventory update did not preserve all 17 items and approved metadata");
     }
 
@@ -164,7 +172,13 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
                 block.setType(Material.CHEST);
                 ItemStack control = old.asQuantity(17);
                 chestBefore = control.serializeAsBytes();
-                ((org.bukkit.block.Chest) block.getState()).getBlockInventory().setItem(0, control);
+                var inventory = ((org.bukkit.block.Chest) block.getState()).getBlockInventory();
+                inventory.setItem(0, control);
+                ItemStack protectedItem = old.asQuantity(11);
+                protectedItem.editMeta(data -> data.getPersistentDataContainer().set(
+                    new NamespacedKey(this, "private_owner"), PersistentDataType.STRING, OWNER.toString()));
+                Files.write(file("protected.bin"), protectedItem.serializeAsBytes());
+                inventory.setItem(1, protectedItem);
             }
             ItemStack canonical = registered(STEEL, STEEL_MODEL);
             ItemStack vanilla = new ItemStack(Material.DIAMOND);
@@ -206,7 +220,8 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             }
             if (doctor.isSweepActive()) return false;
             if (!inventoryUpdateStarted) {
-                require(Arrays.equals(chestBefore, chestItem().serializeAsBytes()), "Preview changed chest contents");
+                verifyProtectedItem();
+                require(Arrays.equals(chestBefore, chestItem(0).serializeAsBytes()), "Preview changed chest contents");
                 require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "sf doctor update auto"),
                     "Inventory repair command unavailable");
                 inventoryUpdateStarted = true;

@@ -125,21 +125,6 @@ def require_repair(before: dict, after: dict, wire: str) -> None:
 
 def require_archive(db: Path, before: dict, after: dict, wire: str, backend: str, item_update: bool) -> str:
     archives = list(db.parent.glob(RECEIPT + ".archive-*"))
-    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as sql:
-        if backend == "file":
-            require(not sql.execute("SELECT 1 FROM sqlite_master WHERE name IN "
-                                    "('NetworksDoctorPass','NetworksDoctorBatch')").fetchall(),
-                    "File receipt run created SQL receipt tables")
-            require(len(archives) == 1 and archives[0].name.endswith(sha(archives[0])),
-                    "Missing exact archived before-image receipt")
-            require(before["templates"][wire].encode() in archives[0].read_bytes(),
-                    "Archived receipt did not retain the old serialized template")
-            return sha(archives[0])
-        require(backend == "sqlite" and not archives, "Mixed or unknown receipt backend")
-        passes = sql.execute("SELECT Authorization, Baseline, FinalLedger, State, ReceiptCount, DatabaseIdentity "
-                             "FROM NetworksDoctorPass").fetchall()
-        batches = sql.execute("SELECT Authorization, Ordinal, BeforeLedger, AfterLedger, Digest, Payload "
-                              "FROM NetworksDoctorBatch").fetchall()
     # Bind the only owner-verified pass to the exact core checkpoint and both observed ledgers.
     journal_root = db.parent.parent / "Slimefun/backups/resource-pack-doctor"
     if item_update:
@@ -157,23 +142,39 @@ def require_archive(db: Path, before: dict, after: dict, wire: str, backend: str
         context = f"slimefun:networks:drawers:v1\n{journals[0].parent.name}\nsync\n{policy}"
     grant = hashlib.sha256(context.encode()).hexdigest()
     baseline, final = before["ledger_sha256"], after["ledger_sha256"]
-    require(len(passes) == 1 and passes[0][:5] == (grant, baseline, final, 1, 1),
-            "SQL owner verification or receipt count differs")
-    require(len(batches) == 1 and batches[0][:4] == (grant, 0, baseline, final),
-            "SQL archive does not cover the original and final ledgers")
-    digest, payload = batches[0][4:]
-    require(hashlib.sha256(payload).hexdigest() == digest, "SQL archive payload hash differs")
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as sql:
+        if backend == "file":
+            require(not sql.execute("SELECT 1 FROM sqlite_master WHERE name IN "
+                                    "('NetworksDoctorPass','NetworksDoctorBatch')").fetchall(),
+                    "File receipt run created SQL receipt tables")
+            require(len(archives) == 1 and archives[0].name.endswith(sha(archives[0])),
+                    "Missing exact archived before-image receipt")
+            payload = archives[0].read_bytes()
+            digest = sha(archives[0])
+        else:
+            require(backend == "sqlite" and not archives, "Mixed or unknown receipt backend")
+            passes = sql.execute("SELECT Authorization, Baseline, FinalLedger, State, ReceiptCount, DatabaseIdentity "
+                                 "FROM NetworksDoctorPass").fetchall()
+            batches = sql.execute("SELECT Authorization, Ordinal, BeforeLedger, AfterLedger, Digest, Payload "
+                                  "FROM NetworksDoctorBatch").fetchall()
+            require(len(passes) == 1 and passes[0][:5] == (grant, baseline, final, 1, 1),
+                    "SQL owner verification or receipt count differs")
+            require(len(batches) == 1 and batches[0][:4] == (grant, 0, baseline, final),
+                    "SQL archive does not cover the original and final ledgers")
+            digest, payload = batches[0][4:]
+            require(hashlib.sha256(payload).hexdigest() == digest, "SQL archive payload hash differs")
     lines = payload.split(b"\n", 8)
-    require(len(lines) == 8 and lines[-1] == b"", "Expected one canonical SQL archive row")
+    require(len(lines) == 8 and lines[-1] == b"", "Expected one canonical archive row")
     path = Path(base64.b64decode(lines[1], validate=True).decode("utf-8"))
     file_key = base64.b64decode(lines[2], validate=True)
     require(path == db.resolve() and file_key and base64.b64encode(file_key) == lines[2],
-            "SQL archive database identity differs")
-    identity = hashlib.sha256()
-    for field in (str(path).encode(), file_key):
-        identity.update(len(field).to_bytes(4, "big"))
-        identity.update(field)
-    require(identity.hexdigest() == passes[0][5], "SQL pass identity differs from its archived database")
+            "Archive database identity differs")
+    if backend == "sqlite":
+        identity = hashlib.sha256()
+        for field in (str(path).encode(), file_key):
+            identity.update(len(field).to_bytes(4, "big"))
+            identity.update(field)
+        require(identity.hexdigest() == passes[0][5], "SQL pass identity differs from its archived database")
     if os.name == "nt":
         require(re.fullmatch(rb"ntfs:[a-f0-9]{8}:[a-f0-9]{16}", file_key) is not None,
                 "Missing native NTFS identity")
@@ -187,7 +188,7 @@ def require_archive(db: Path, before: dict, after: dict, wire: str, backend: str
         b"\t".join([wire.encode(), base64.b64encode(old) if folded else old, new]), b"",
     ])
     require(payload == body + hashlib.sha256(body).hexdigest().encode() + b"\n",
-            "SQL archive must retain the exact before and after template and canonical checksum")
+            "Archive must retain the exact before and after template and canonical checksum")
     return digest
 
 
@@ -231,8 +232,8 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
                           output, re.IGNORECASE), f"Native {stage} contains runtime errors, including shutdown")
     if item_update and stage == "seed":
         for phase, updated in (("preview", 0), ("repair", 1)):
-            require(re.search(rf"Item update {phase} [|] scanned [1-9][0-9]* [|] candidates 1 [|] updated {updated} "
-                              r"[|] protected [0-9]+ [|] failures 0", output),
+            require(re.search(rf"Item update {phase} [|] scanned 2 [|] candidates 1 [|] updated {updated} "
+                              r"[|] protected 1 [|] failures 0", output),
                     f"Ordinary inventory {phase} counts differ")
         require("Private Networks drawer templates are excluded" in output,
                 "Server preview did not report drawer coverage")
