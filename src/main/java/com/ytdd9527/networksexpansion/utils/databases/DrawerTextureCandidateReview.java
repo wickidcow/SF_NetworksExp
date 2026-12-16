@@ -276,8 +276,8 @@ final class DrawerTextureCandidateReview {
     }
 
     static boolean sameExceptFirstModel(ItemStack before, ItemStack after) {
-        if (before.getType() != after.getType() || before.getAmount() != after.getAmount()
-                || !before.hasItemMeta() || !after.hasItemMeta()) return false;
+        if (before == after || before.getType() != after.getType() || before.getAmount() != after.getAmount()
+                || before.getAmount() <= 0 || !before.hasItemMeta() || !after.hasItemMeta()) return false;
         var oldMeta = before.getItemMeta();
         var newMeta = after.getItemMeta();
         var oldModel = oldMeta.getCustomModelDataComponent();
@@ -285,9 +285,15 @@ final class DrawerTextureCandidateReview {
         if (!isFirstModelChange(oldModel, newModel)) return false;
         // Restore the exact original component (including absence), then compare
         // full native bytes; do not reconstruct a fresh material-only ItemStack.
+        byte[] original = before.serializeAsBytes();
+        byte[] candidate = after.serializeAsBytes();
+        if (Arrays.equals(original, candidate)) return false;
         var restored = after.clone();
+        if (restored == null || restored == before || restored == after
+            || !Arrays.equals(candidate, restored.serializeAsBytes())) return false;
         newMeta.setCustomModelDataComponent(oldMeta.hasCustomModelDataComponent() ? oldModel : null);
-        return restored.setItemMeta(newMeta) && Arrays.equals(before.serializeAsBytes(), restored.serializeAsBytes());
+        return restored.setItemMeta(newMeta) && Arrays.equals(original, restored.serializeAsBytes())
+            && Arrays.equals(original, before.serializeAsBytes()) && Arrays.equals(candidate, after.serializeAsBytes());
     }
 
     /**
@@ -307,7 +313,8 @@ final class DrawerTextureCandidateReview {
         byte[] candidate = after.serializeAsBytes();
         if (Arrays.equals(original, candidate)) return false;
         var restored = after.clone();
-        if (restored == before || restored == after || !Arrays.equals(candidate, restored.serializeAsBytes())) return false;
+        if (restored == null || restored == before || restored == after
+            || !Arrays.equals(candidate, restored.serializeAsBytes())) return false;
         restored.copyDataFrom(before, key -> key.equals(CUSTOM_NAME) || key.equals(ITEM_NAME)
             || key.equals(LORE) || model && key.equals(CUSTOM_MODEL_DATA));
         return Arrays.equals(original, restored.serializeAsBytes())
