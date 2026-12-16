@@ -1,9 +1,22 @@
-# Numeric texture refresh: portable Quantum Storage owner preparation (review only)
+# Portable Quantum Storage numeric model refresh
 
-Base: f16bd2e6d98830dd7553063c29232b77843bf3b3, held #157. No branch advancement or publisher action.
+## Scope
 
-The normal PersistentQuantumStorageType reader accepts current and historical nested item aliases; its writer emits current keys and LONG ledger fields. It also reconstructs QuantumCache (which repairs legacy negatives and clamps the amount/limit). That is inappropriate for an operation authorized to change only an item's first model float. PortableQuantumTextureRefresh is a detached preparer for a verified registered portable owner. It copies the original primitive TAG_CONTAINER, modifies only its one existing ITEM key, verifies raw unchanged sibling PDC bytes and reversibility of the outer item, rejects conflicting aliases/wrong types/unreadable values and never calls the cache serializer. The authorized callback must come from the exact core numeric plan; it cannot guess unknown models. Use current and historical Keys.QUANTUM_STORAGE_INSTANCE* / Keys.ITEM* in the final adapter. It is intentionally not wired to inventory traversal or public APIs yet.
+The detached preparer checks one proposed change to the first model float of an existing stored template. It has no inventory write path. The ordinary QuantumCache writer can change aliases, widen ledger fields and normalize balances. Doctor instead retains the existing primitive container and checks the bytes of every sibling field. Conflicting aliases, unsupported types and unreadable payloads remain protected.
 
-Paper 1.21.11 and 26.3 API docs confirm copyTo, getAdapterContext, serializeToBytes (IOException), get/has and TAG_CONTAINER contract. Source inspection only: no local full Gradle/JDK25 or dependency checkout. New MockBukkit cases are unrun; actual native portable codec and serialization stability must also be proved (byte equality may conservatively defer on a platform with unstable ordering). The core must verify and journal the full exact original outer item, distinguish refusal vs no-change, and commit on the actual owner scheduler only. Do not rewrite unresolved ItemMover receipts, generic unknown PDC or a second alias. Never replace whole QuantumCache, quantities, keys or lore.
+A successful metadata comparison alone cannot establish that a backup will restore exactly. For an otherwise eligible change, both the complete original and candidate must survive native serialization, deserialization and serialization with identical bytes and item state. Restoring the old payload on a detached copy must reproduce the original bytes. An unstable image yields DEFERRED with no candidate. Doctor never retries by normalizing a player's original. Unchanged items skip these extra checks.
 
-For placed Quantum Storage, review the actual current QuantumCacheLifecycle.withCurrent monitor, cached template vs menu ITEM_SLOT, INPUT_SLOT/OUTPUT_SLOT, raw stored_amount/void/custom_max and restart decoding. NetworkQuantumStorage processActiveTick may be asynchronous per config, so do not invoke region-bound Doctor API from a foreign ticker. Native tests must cover both scheduler modes, old/recognized/new/unknown templates, real withdrawals/deposits, stale cache/owner rejection, zero ledger occupied output and large historical balances. Durable incident hold and actual network discovery invalidation still need paired contract. Existing held #157 release and historical assets unchanged.
+## Verification
+
+- Networks base `1b55ee539be67f0d56970527e02e4af9a4fc580f` with preparer Git blob `dd917c302825de247b7ab0a45c9054ca7e679df2`. Local candidate SHA-256 `7679ad6c3481d587307dff56dca6e72942976e9c62f5f5ab6b9c9de368a5f873`.
+- Slimefun Legacy RC2 core `f9017976f653651406267cc7ad51a50ae6ff2cf1`, tested JAR SHA-256 `b91942d07b3871dc8879d431e958b5285746073a935e8409462585c91d327cab`.
+- Java 25 strict clean build with 1,087 tests passing and two skipped. All 67 Python tests passed, along with Java 21 bytecode, compatibility and universal JAR checks.
+- The original RC2 Networks hotfix.2 accepted two mixed-width historical samples on Paper 26.4 build 64 whose bytes changed after a native reload. This demonstrated unstable serialization, with no evidence of a balance change.
+- The repository restart probe retains the original extension layout to check refusal on platforms where it reorders. A separate stable extension key exercises successful preparation and checks exact backup and candidate bytes across JVMs.
+- Additional local synthetic tests used registered tier 14 storage and copper wire on Paper 26.3 build 277 and 26.4 build 64. Each passed 30 initial checks and 13 checks in a fresh JVM. Four stable alias combinations preserved the amount, limit, flags and model tails. In eight extension layouts per boot, four round-tripped exactly and four were deferred. No player inventory or database was migrated.
+
+## Before live integration
+
+Require a verified registered owner, the core numeric plan, a durable full-stack journal and an exact comparison on the owning scheduler before writing. Bound the native codec work per tick and measure it under load. Do not touch unresolved ItemMover receipts or unknown private storage.
+
+Placed storage needs separate tests for the cache lifecycle lock, menu slots, saved amount, void and custom capacity fields, both ticker modes, deposits, withdrawals, stale owners and restart recovery. Portable tests do not qualify placed storage or establish live server TPS.

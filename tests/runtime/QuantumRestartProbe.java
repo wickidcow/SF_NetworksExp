@@ -693,6 +693,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
         var limit = new NamespacedKey("networks-changed", "max_amount");
         var voidKey = new NamespacedKey("networks-changed", "void");
         var extra = new NamespacedKey("historical-addon", "extra");
+        var extension = new NamespacedKey("historical-addon", "stable");
         var originalFile = getDataFolder().toPath().getParent().resolve("native-portable-model-before.bin");
         var repairedFile = getDataFolder().toPath().getParent().resolve("native-portable-model-after.bin");
         ItemStack original;
@@ -717,7 +718,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 payload.set(amount, PersistentDataType.INTEGER, 17);
                 payload.set(limit, PersistentDataType.LONG, 9_000_000_009L);
                 payload.set(voidKey, PersistentDataType.BYTE, (byte) 1);
-                payload.set(extra, PersistentDataType.INTEGER_ARRAY, new int[]{7, 9, 0});
+                payload.set(extension, PersistentDataType.INTEGER_ARRAY, new int[]{7, 9, 0});
                 root.set(legacy, PersistentDataType.TAG_CONTAINER, payload);
                 root.set(extra, PersistentDataType.STRING, "outer-owner");
             });
@@ -743,6 +744,32 @@ public final class QuantumRestartProbe extends JavaPlugin {
             require(item.setItemMeta(meta), "Native portable template refused the model");
             return item;
         };
+        // Keep the original extension layout as a regression case. Some native
+        // codecs reorder its tags on reload, even though ItemStack.equals passes.
+        if ("seed".equals(phase)) {
+            ItemStack historical = original.clone();
+            historical.editMeta(meta -> {
+                var root = meta.getPersistentDataContainer();
+                var data = root.get(legacy, PersistentDataType.TAG_CONTAINER);
+                data.remove(extension);
+                data.set(extra, PersistentDataType.INTEGER_ARRAY, new int[]{7, 9, 0});
+                root.set(legacy, PersistentDataType.TAG_CONTAINER, data);
+            });
+            byte[] image = historical.serializeAsBytes();
+            if (!Arrays.equals(image, ItemStack.deserializeBytes(image).serializeAsBytes())) {
+                Object unsafe = prepare.invoke(null, historical, ownerKeys, itemKeys, update);
+                Method decision = unsafe.getClass().getDeclaredMethod("status");
+                Method output = unsafe.getClass().getDeclaredMethod("candidate");
+                decision.setAccessible(true);
+                output.setAccessible(true);
+                require("DEFERRED".equals(decision.invoke(unsafe).toString()) && output.invoke(unsafe) == null
+                        && Arrays.equals(image, historical.serializeAsBytes()),
+                    "Unstable original was changed or admitted for repair");
+                getLogger().info("NATIVE PORTABLE QUANTUM UNSTABLE IMAGE DEFERRED");
+            }
+        }
+        require(Arrays.equals(beforeBytes, ItemStack.deserializeBytes(beforeBytes).serializeAsBytes()),
+            "Historical portable positive control has no stable backup");
         Object result = prepare.invoke(null, original, ownerKeys, itemKeys, update);
         Method status = result.getClass().getDeclaredMethod("status");
         Method candidate = result.getClass().getDeclaredMethod("candidate");
@@ -762,7 +789,7 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 && Integer.valueOf(17).equals(payload.get(amount, PersistentDataType.INTEGER))
                 && Long.valueOf(9_000_000_009L).equals(payload.get(limit, PersistentDataType.LONG))
                 && Byte.valueOf((byte) 1).equals(payload.get(voidKey, PersistentDataType.BYTE))
-                && Arrays.equals(new int[]{7, 9, 0}, payload.get(extra, PersistentDataType.INTEGER_ARRAY)),
+                && Arrays.equals(new int[]{7, 9, 0}, payload.get(extension, PersistentDataType.INTEGER_ARRAY)),
             "Portable preparation changed typed ledger or unknown extension");
         ItemStack token = payload.get(oldItem, DataType.ITEM_STACK);
         require(token != null && token.getType() == Material.NETHERITE_SWORD && token.getAmount() == 1,
@@ -789,7 +816,13 @@ public final class QuantumRestartProbe extends JavaPlugin {
             Files.write(originalFile, beforeBytes);
             Files.write(repairedFile, repaired.serializeAsBytes());
         } else {
-            ItemStack persisted = ItemStack.deserializeBytes(Files.readAllBytes(repairedFile));
+            require(Arrays.equals(beforeBytes, Files.readAllBytes(originalFile)),
+                "Portable backup bytes changed across restart");
+            byte[] afterBytes = Files.readAllBytes(repairedFile);
+            ItemStack persisted = ItemStack.deserializeBytes(afterBytes);
+            require(Arrays.equals(afterBytes, persisted.serializeAsBytes())
+                    && Arrays.equals(afterBytes, repaired.serializeAsBytes()),
+                "Portable candidate bytes changed across restart");
             var persistedPayload = persisted.getItemMeta().getPersistentDataContainer()
                 .get(legacy, PersistentDataType.TAG_CONTAINER);
             require(persisted.equals(repaired) && persistedPayload != null

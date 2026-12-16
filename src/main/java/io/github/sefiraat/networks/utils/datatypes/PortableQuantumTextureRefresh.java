@@ -89,10 +89,26 @@ final class PortableQuantumTextureRefresh {
             reversedMeta.getPersistentDataContainer().set(ownerKey, PersistentDataType.TAG_CONTAINER, payload);
             if (!reversed.setItemMeta(reversedMeta) || !sameExactStack(before, reversed)
                     || !sameExactStack(before, outer)) return result(Status.DEFERRED);
+
+            // Equal metadata can still produce a different backup after native reload.
+            // Pay the image cost only for otherwise eligible changes.
+            byte[] image = verifiedImage(before);
+            if (!Arrays.equals(image, outer.serializeAsBytes())
+                    || !Arrays.equals(image, reversed.serializeAsBytes())
+                    || Arrays.equals(image, verifiedImage(candidate))) return result(Status.DEFERRED);
             return new Result(Status.READY, candidate);
         } catch (IOException | RuntimeException | LinkageError unreadable) {
             return result(Status.DEFERRED);
         }
+    }
+
+    private static byte[] verifiedImage(ItemStack stack) throws IOException {
+        byte[] image = stack.serializeAsBytes();
+        ItemStack loaded = ItemStack.deserializeBytes(image);
+        if (!sameExactStack(stack, loaded) || !Arrays.equals(image, loaded.serializeAsBytes())) {
+            throw new IOException("Unstable portable Quantum Storage item image");
+        }
+        return image;
     }
 
     private static Result result(Status status) {
