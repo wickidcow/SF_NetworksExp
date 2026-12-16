@@ -419,6 +419,41 @@ class DrawerQuantumDepositReceiptTest {
         assertEquals(template, after.getItemStack());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sharedQuantumCopiesCannotChangeEitherBalance(boolean toQuantum) throws Throwable {
+        if (toQuantum) map("quickTransferModes").put(location, QuickTransferMode.TO_QUANTUM);
+        ItemStack initial = source.get();
+        for (Alias alias : Alias.values()) {
+            source.set(new SharedStack(initial, alias, null));
+            transfer();
+            assertEquals(STOCK, remaining(), alias.name());
+            assertEquals(DRAWER_AMOUNT, stored.getAmount(), alias.name());
+            assertEquals(initial, source.get(), alias.name());
+            assertEquals(0, writes.get(), alias.name());
+            assertFalse(drawer.hasUnverifiedSourceTransfer(), alias.name());
+        }
+    }
+
+    private enum Alias { LIVE, SNAPSHOT, BACK_TO_LIVE }
+
+    private static final class SharedStack extends ItemStack {
+        private final Alias alias;
+        private final SharedStack live;
+
+        SharedStack(ItemStack item, Alias alias, SharedStack live) {
+            super(item);
+            this.alias = alias;
+            this.live = live;
+        }
+
+        @Override public SharedStack clone() {
+            if (alias == Alias.LIVE) return this;
+            if (live == null) return new SharedStack(super.clone(), alias, this);
+            return alias == Alias.SNAPSHOT ? this : live;
+        }
+    }
+
     private void transfer() throws Throwable { quickTransfer.invokeExact(menu, location, player); }
 
     private long remaining() {

@@ -29,7 +29,8 @@ final class DrawerQuantumDepositReceipt {
         BooleanSupplier attached
     ) {
         ItemStack original = observedSource.clone();
-        if (original.getAmount() != 1 || !attached.getAsBoolean()
+        if (original == observedSource || !observedSource.equals(original)
+            || original.getAmount() != 1 || !attached.getAsBoolean()
             || !original.equals(menu.getItemInSlot(sourceSlot))) {
             return 0;
         }
@@ -48,6 +49,10 @@ final class DrawerQuantumDepositReceipt {
                 long remaining = DrawerQuantumTransferMath.remainingAfterDebit(originalAmount, moved);
                 try {
                     updated = original.clone();
+                    // Preparing metadata must not edit the live slot or its before-image.
+                    if (updated == original || updated == observedSource || !original.equals(updated)) {
+                        return refuseUnchangedSource(menu, sourceSlot, original);
+                    }
                     ItemMeta meta = updated.getItemMeta();
                     QuantumCache revised = DrawerQuantumTransferMath.rebalanced(before, remaining);
                     DataTypeMethods.setCustom(meta, Keys.QUANTUM_STORAGE_INSTANCE,
