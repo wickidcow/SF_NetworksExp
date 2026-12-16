@@ -233,8 +233,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
                         output.setAmount(output.getAmount() - additional);
                         fetched.setAmount(fetched.getAmount() + additional);
                     }
-                }
-                if (output != null && output.getType() != Material.AIR) {
+                    // A completely drained Craft stack can already report AIR here.
                     blockMenu.markDirty();
                 }
                 syncBlock(blockMenu.getLocation(), cache);
@@ -847,23 +846,11 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
         } else {
             final ItemStack clone = itemStack.clone();
             final ItemMeta itemMeta = clone.getItemMeta();
-            final List<String> originalLore = itemMeta.getLore();
-            final List<String> lore = originalLore == null ? new ArrayList<>() : new ArrayList<>(originalLore);
-            for (int i = 0; i < 3; i++) {
-                if (lore.isEmpty()) {
-                    break;
-                }
-                lore.remove(lore.size() - 1);
+            // Never flatten custom fonts, hover text or translatable components on restart.
+            // Only remove a recognized status footer. Unknown lore belongs to the item.
+            if (stripStatus(itemMeta, supportsCustomMaxAmount)) {
+                clone.setItemMeta(itemMeta);
             }
-
-            if (supportsCustomMaxAmount) {
-                if (lore != null && !lore.isEmpty()) {
-                    lore.remove(lore.size() - 1);
-                }
-            }
-
-            itemMeta.setLore(lore.isEmpty() ? null : lore);
-            clone.setItemMeta(itemMeta);
 
             final QuantumCache cache =
                 new QuantumCache(clone, amount, maxAmount, voidExcess, this.supportsCustomMaxAmount);
@@ -871,6 +858,21 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
             updateDisplayItem(menu, cache);
             return cache;
         }
+    }
+
+    public static boolean stripStatus(ItemMeta meta, boolean custom) {
+        List<Component> lines = meta.lore();
+        if (lines == null) return false;
+        int start = lines.size() - (custom ? 4 : 3);
+        var plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+        if (start < 0 || !plain.serialize(lines.get(start)).isEmpty()
+                || !plain.serialize(lines.get(start + 1)).matches("Stored: [0-9,]+ / [0-9,]+")
+                || !plain.serialize(lines.get(start + 2)).matches("Void excess: (Enabled|Disabled)")
+                || (custom && !plain.serialize(lines.get(start + 3)).matches("Capacity limit: [0-9,]+"))) {
+            return false;
+        }
+        meta.lore(start == 0 ? null : lines.subList(0, start));
+        return true;
     }
 
     private boolean isDisplayItem(@NotNull ItemStack itemStack) {

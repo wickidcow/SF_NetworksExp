@@ -66,7 +66,7 @@ public final class PortableQuantumTextureRefresh {
         }
     }
 
-    private static boolean hasMoverData(PersistentDataContainer data) {
+    static boolean hasMoverData(PersistentDataContainer data) {
         // An interrupted transfer may leave only its receipt or direction key.
         return data.getKeys().stream().anyMatch(key -> key.getKey().startsWith("item_mover_"));
     }
@@ -172,7 +172,7 @@ public final class PortableQuantumTextureRefresh {
         }
     }
 
-    private static byte[] verifiedImage(ItemStack stack) throws IOException {
+    static byte[] verifiedImage(ItemStack stack) throws IOException {
         byte[] image = stack.serializeAsBytes();
         ItemStack loaded = ItemStack.deserializeBytes(image);
         if (!sameExactStack(stack, loaded) || !Arrays.equals(image, loaded.serializeAsBytes())) {
@@ -221,7 +221,7 @@ public final class PortableQuantumTextureRefresh {
         return copy;
     }
 
-    private static boolean sameExactStack(ItemStack expected, @Nullable ItemStack actual) {
+    static boolean sameExactStack(ItemStack expected, @Nullable ItemStack actual) {
         return actual != null && expected.getType() == actual.getType()
                 && expected.getAmount() == actual.getAmount() && expected.equals(actual)
                 && sameModelState(expected.getItemMeta(), actual.getItemMeta());

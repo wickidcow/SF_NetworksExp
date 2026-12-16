@@ -17,8 +17,6 @@ import java.util.List;
 /** Thread-safe amount and stored-item state for Network Quantum Storage. */
 public class QuantumCache extends ItemStackCache {
 
-    @Nullable
-    private final ItemMeta storedItemMeta;
     private final boolean supportsCustomMaxAmount;
 
     private volatile long limit;
@@ -47,7 +45,6 @@ public class QuantumCache extends ItemStackCache {
         boolean voidExcess,
         boolean supportsCustomMaxAmount) {
         super(storedItem);
-        this.storedItemMeta = storedItem == null ? null : storedItem.getItemMeta();
         final long repairedAmount = repairLegacyNegative(amount);
         // Never truncate persisted contents merely because an older custom limit is malformed or too small.
         this.limit = Math.max(Math.max(1L, limit), repairedAmount);
@@ -189,8 +186,20 @@ public class QuantumCache extends ItemStackCache {
     }
 
     @Nullable
-    public ItemMeta getStoredItemMeta() {
-        return this.storedItemMeta;
+    public synchronized ItemMeta getStoredItemMeta() {
+        return itemStack == null ? null : itemStack.getItemMeta();
+    }
+
+    @Override
+    @Nullable
+    public synchronized ItemMeta getItemMeta() {
+        return super.getItemMeta();
+    }
+
+    @Override
+    @Nullable
+    public synchronized org.bukkit.Material getItemType() {
+        return super.getItemType();
     }
 
     public boolean supportsCustomMaxAmount() {

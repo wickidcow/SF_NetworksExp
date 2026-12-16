@@ -1,5 +1,6 @@
 package io.github.sefiraat.networks.network;
 
+import com.balugaq.netex.api.enums.MinecraftVersion;
 import com.ytdd9527.networksexpansion.core.managers.ConfigManager;
 import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.managers.SupportedPluginManager;
@@ -41,6 +42,9 @@ class NetworkRootBulkAvailabilityTest {
             integrations.when(SupportedPluginManager::getInstance).thenReturn(supported);
             when(plugin.getName()).thenReturn("Networks");
             when(plugin.namespace()).thenReturn("networks");
+            // StackUtils reads plugin constants on first use, including in a fresh test JVM.
+            when(plugin.getMCVersion()).thenReturn(MinecraftVersion.UNKNOWN);
+            Class.forName(StackUtils.class.getName());
             Class.forName(NetworkRoot.class.getName());
         }
     }

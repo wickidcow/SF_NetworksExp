@@ -10,6 +10,7 @@ import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
 import io.github.sefiraat.networks.slimefun.network.QuantumCacheLifecycle;
 import io.github.sefiraat.networks.utils.Keys;
 import io.github.sefiraat.networks.utils.datatypes.PortableQuantumTextureRefresh;
+import io.github.sefiraat.networks.utils.datatypes.PlacedQuantumTextureRefresh;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.lang.reflect.Method;
 import java.lang.reflect.InvocationTargetException;
@@ -1047,6 +1048,13 @@ public final class QuantumRestartProbe extends JavaPlugin {
         final BlockMenu longMenu = StorageCacheUtils.getMenu(longLocation);
         require(longMenu != null, "Tier-14 registered menu missing");
         final ItemStack longTemplate = sample();
+        longTemplate.editMeta(meta -> {
+            meta.lore(List.of(Component.translatable("block.minecraft.gold_block")
+                .font(net.kyori.adventure.key.Key.key("networksprobe:custom"))));
+            var model = meta.getCustomModelDataComponent();
+            model.setFloats(List.of(2305143F, 19.25F));
+            meta.setCustomModelDataComponent(model);
+        });
         final byte[] longBytes = longTemplate.serializeAsBytes();
         final QuantumCache longCache = new QuantumCache(longTemplate, COUNT,
             longStorage.getMaxAmount(), false, longStorage.supportsCustomMaxAmount());
@@ -1061,10 +1069,11 @@ public final class QuantumRestartProbe extends JavaPlugin {
             "Tier-14 long count did not reach the real block data");
         require(Arrays.equals(longBytes, longCache.getItemStack().serializeAsBytes()),
             "Tier-14 long admission mutated template bytes");
+        final byte[] updatedBytes = verifyPlacedRefresh(longCache, longMenu, longTemplate);
         longMenu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT,
             new ItemStack(Material.EMERALD, LONG_OUTPUT));
         longMenu.markDirty();
-        Files.write(longTemplateFile(), longBytes, StandardOpenOption.CREATE_NEW);
+        Files.write(longTemplateFile(), updatedBytes, StandardOpenOption.CREATE_NEW);
         getLogger().info("NATIVE QUANTUM LONG RESTART PASS phase=seed stored=" + LONG_COUNT
             + " tier=14 exactTemplate=true output=" + LONG_OUTPUT);
         final var longSave = controller.saveBlockInventoryAsync(longData);
@@ -1091,6 +1100,38 @@ public final class QuantumRestartProbe extends JavaPlugin {
                 fail("completing inventory save", failure);
             }
         });
+    }
+
+    private byte[] verifyPlacedRefresh(QuantumCache cache, BlockMenu menu, ItemStack old) throws Exception {
+        var data = StorageCacheUtils.getBlock(menu.getLocation());
+        int slot = NetworkQuantumStorage.OUTPUT_SLOT;
+        UnaryOperator<ItemStack> policy = item -> {
+            item.editMeta(meta -> {
+                var model = meta.getCustomModelDataComponent();
+                model.setFloats(List.of(2302210F, 19.25F));
+                meta.setCustomModelDataComponent(model);
+            });
+            return item;
+        };
+        ItemStack expected = policy.apply(old.clone());
+        menu.replaceExistingItem(slot, new ItemStack(Material.EMERALD, 7));
+        require(PlacedQuantumTextureRefresh.prepareForDoctor(data, policy, (key, item) -> {}, () -> true) == null,
+            "Unrelated paid output must block a model update");
+        menu.replaceExistingItem(slot, old.asQuantity(7));
+        cache.getItemMeta();
+        var stale = PlacedQuantumTextureRefresh.prepareForDoctor(data, policy, (key, item) -> {}, () -> true);
+        menu.getItemInSlot(slot).setAmount(6);
+        require(stale != null && !stale.getAsBoolean() && menu.getItemInSlot(slot).getAmount() == 6
+            && cache.getItemStack().equals(old), "Stale refresh replaced a paid output");
+        List<ItemStack> originals = new ArrayList<>();
+        var commit = PlacedQuantumTextureRefresh.prepareForDoctor(data, policy,
+            (key, item) -> originals.add(item), () -> true);
+        require(originals.size() == 3 && originals.getFirst().equals(old) && originals.getLast().equals(old.asQuantity(6))
+            && commit != null && commit.getAsBoolean() && !commit.getAsBoolean(), "Placed owner receipt failed");
+        require(cache.getAmountLong() == LONG_COUNT && cache.getItemStack().equals(expected)
+            && cache.getStoredItemMeta().equals(expected.getItemMeta()) && cache.getItemMeta().equals(expected.getItemMeta())
+            && menu.getItemInSlot(slot).equals(expected.asQuantity(6)), "Placed refresh changed balance or metadata");
+        return expected.serializeAsBytes();
     }
 
     /** Exercise the real registered storage before saving the original restart fixture. */
