@@ -84,6 +84,8 @@ public final class QuantumItemDoctor {
                     sender.sendMessage("networks doctor quantum confirm " + token);
                 }
             }
+        } catch (Refused failure) {
+            sender.sendMessage("Quantum update refused: " + failure.getMessage());
         } catch (UncertainWrite failure) {
             Networks.getInstance().getLogger().log(java.util.logging.Level.SEVERE,
                 "Quantum write could not be verified. Stop transfers and inspect " + failure.getMessage(), failure);
@@ -105,8 +107,12 @@ public final class QuantumItemDoctor {
         }
     }
 
-    private static void require(boolean ok) {
-        if (!ok) throw new IllegalStateException();
+    private static final class Refused extends IllegalStateException {
+        Refused(String reason) { super(reason); }
+    }
+
+    private static void require(String reason, boolean ok) {
+        if (!ok) throw new Refused(reason);
     }
 
     private static byte[] bytes(ItemStack item) {
@@ -115,7 +121,7 @@ public final class QuantumItemDoctor {
 
     private static ItemStack detached(byte[] bytes) {
         ItemStack item = ItemStack.deserializeBytes(bytes);
-        require(Arrays.equals(bytes, item.serializeAsBytes()));
+        require("Native item bytes changed on decode.", Arrays.equals(bytes, item.serializeAsBytes()));
         return item;
     }
 
@@ -136,49 +142,49 @@ public final class QuantumItemDoctor {
 
     @SuppressWarnings("UnstableApiUsage")
     private static State inspect(Location loc, QuantumCache cache) {
-        require(loc.isWorldLoaded() && loc.getWorld().isChunkLoaded(loc.getBlockX() >> 4, loc.getBlockZ() >> 4));
+        require("Chunk is not loaded.", loc.isWorldLoaded() && loc.getWorld().isChunkLoaded(loc.getBlockX() >> 4, loc.getBlockZ() >> 4));
         var data = StorageCacheUtils.getBlock(loc);
-        require(data != null && data.isDataLoaded() && !data.isPendingRemove());
+        require("Block data unavailable.", data != null && data.isDataLoaded() && !data.isPendingRemove());
         var menu = data.getBlockMenu();
         var machine = SlimefunItem.getById(data.getSfId());
-        require(menu != null && machine instanceof NetworkQuantumStorage && !machine.isDisabled()
+        require("Machine identity or capacity mismatch.", menu != null && machine instanceof NetworkQuantumStorage && !machine.isDisabled()
             && loc.getBlock().getType() == machine.getItem().getType()
             && cache.getAmountLong() > 0 && cache.getAmountLong() <= cache.getLimitLong()
             && cache.getLimitLong() <= ((NetworkQuantumStorage) machine).getMaxAmount());
         byte[] before = bytes(cache.getItemStack());
-        require(before != null);
+        require("No stored item.", before != null);
         ItemStack old = detached(before);
         String id = old.getItemMeta().getPersistentDataContainer().get(ID, PersistentDataType.STRING);
-        require(id != null && id.matches("[A-Z0-9_]{1,120}") && old.getAmount() == 1
+        require("Unsupported or private item.", id != null && id.matches("[A-Z0-9_]{1,120}") && old.getAmount() == 1
             && !StackUtils.isBlacklisted(old) && !id.contains("QUANTUM_STORAGE") && !id.contains("BACKPACK"));
         var definition = SlimefunItem.getById(id);
-        require(definition != null && !definition.isDisabled() && id.equals(definition.getId())
+        require("Item is unavailable.", definition != null && !definition.isDisabled() && id.equals(definition.getId())
             && !(definition instanceof NetworkQuantumStorage));
         ItemStack fresh = detached(definition.getItem().serializeAsBytes());
         ItemStack recipe = detached(definition.getRecipeOutput().serializeAsBytes());
         fresh.setAmount(1);
         recipe.setAmount(1);
-        require(Arrays.equals(fresh.serializeAsBytes(), recipe.serializeAsBytes()));
+        require("Recipe differs from the registered item.", Arrays.equals(fresh.serializeAsBytes(), recipe.serializeAsBytes()));
         var prior = old.getData(CUSTOM_MODEL_DATA);
         var target = fresh.getData(CUSTOM_MODEL_DATA);
-        require(target != null && target.colors().isEmpty() && target.flags().isEmpty() && target.strings().isEmpty()
+        require("Target model is not a single positive integer.", target != null && target.colors().isEmpty() && target.flags().isEmpty() && target.strings().isEmpty()
             && target.floats().size() == 1 && validTarget(target.floats().getFirst()));
-        require(prior == null ? !old.isDataOverridden(CUSTOM_MODEL_DATA)
+        require("Only missing or zero models are eligible.", prior == null ? !old.isDataOverridden(CUSTOM_MODEL_DATA)
             : prior.colors().isEmpty() && prior.flags().isEmpty() && prior.strings().isEmpty()
                 && prior.floats().equals(java.util.List.of(0F)));
         ItemStack candidate = detached(before);
         candidate.copyDataFrom(fresh, key -> key.equals(CUSTOM_MODEL_DATA));
         byte[] after = candidate.serializeAsBytes();
-        require(Arrays.equals(after, fresh.serializeAsBytes()) && candidate.isSimilar(fresh)
+        require("Additional metadata differs. Item protected.", Arrays.equals(after, fresh.serializeAsBytes()) && candidate.isSimilar(fresh)
             && fresh.isSimilar(candidate) && !Arrays.equals(before, after));
         byte[] display = renderDisplay(old, cache).serializeAsBytes();
         ItemStack nextDisplay = renderDisplay(candidate, cache);
         byte[] replacement = nextDisplay.serializeAsBytes();
-        require(Arrays.equals(after, decodeDisplay(detached(replacement), cache.supportsCustomMaxAmount()).serializeAsBytes()));
+        require("The menu cannot restore the exact item.", Arrays.equals(after, decodeDisplay(detached(replacement), cache.supportsCustomMaxAmount()).serializeAsBytes()));
         State s = new State(cache, data, menu, id, (prior == null ? "absent" : "0") + " -> "
             + target.floats().getFirst().intValue(), cache.getAmountLong(), cache.getLimitLong(),
             cache.isVoidExcess(), before, after, display, replacement, bytes(menu.getItemInSlot(OUTPUT_SLOT)));
-        require(owned(loc, s) && Arrays.equals(before, bytes(cache.getItemStack()))
+        require("Storage changed or busy. Close viewers and check the display.", owned(loc, s) && Arrays.equals(before, bytes(cache.getItemStack()))
             && Arrays.equals(display, bytes(menu.getItemInSlot(ITEM_SLOT))));
         return s;
     }
@@ -200,22 +206,22 @@ public final class QuantumItemDoctor {
         try {
             // No slot callback between the ownership check and readback. The menu still marks itself dirty.
             s.menu.replaceExistingItem(ITEM_SLOT, display, false);
-            require(owned(loc, s) && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
+            require("Display readback failed.", owned(loc, s) && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
                 && Arrays.equals(s.before, bytes(s.cache.getItemStack())));
             s.cache.setItemStack(candidate);
-            require(owned(loc, s) && Arrays.equals(s.after, bytes(s.cache.getItemStack()))
+            require("Template readback failed.", owned(loc, s) && Arrays.equals(s.after, bytes(s.cache.getItemStack()))
                 && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT))));
         } catch (RuntimeException | LinkageError failure) {
             try {
-                require(owned(loc, s));
+                require("Ownership lost.", owned(loc, s));
                 if (s.cache.getItemStack() == candidate && Arrays.equals(s.after, bytes(candidate))) {
                     s.cache.setItemStack(original);
                 }
-                require(Arrays.equals(s.before, bytes(s.cache.getItemStack())));
+                require("Template changed during rollback.", Arrays.equals(s.before, bytes(s.cache.getItemStack())));
                 if (Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)))) {
                     s.menu.replaceExistingItem(ITEM_SLOT, detached(s.display), false);
                 }
-                require(owned(loc, s) && Arrays.equals(s.display, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
+                require("Rollback could not be verified.", owned(loc, s) && Arrays.equals(s.display, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
                     && Arrays.equals(s.before, bytes(s.cache.getItemStack())));
             } catch (RuntimeException | LinkageError rollback) {
                 failure.addSuppressed(rollback);
