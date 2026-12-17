@@ -320,6 +320,15 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             NetworkQuantumStorage.syncBlock(loc, cache);
             NetworkQuantumStorage.updateDisplayItem(menu, cache);
             console(args);
+            String outputPreview = token();
+            require(outputPreview != null, "Missing output preview");
+            menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.GOLD_INGOT, 64));
+            console("confirm " + outputPreview);
+            require(token() == null && Arrays.equals(historical, cache.getItemStack().serializeAsBytes())
+                && menu.getItemInSlot(NetworkQuantumStorage.OUTPUT_SLOT).getType() == Material.GOLD_INGOT,
+                "Changed output was overwritten or stale confirmation accepted");
+            menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.DIAMOND, 64));
+            console(args);
             String live = token();
             require(live != null && !live.equals(stale), "Missing fresh quantum preview");
             console("confirm " + live);

@@ -17,7 +17,15 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 
-import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.*;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.BS_AMOUNT;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.BS_CUSTOM_MAX_AMOUNT;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.BS_VOID;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.INPUT_SLOT;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.ITEM_SLOT;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.OUTPUT_SLOT;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.decodeDisplay;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.getCaches;
+import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.renderDisplay;
 import static io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_MODEL_DATA;
 
 /** A console preview authorizes one exact, loaded cache for at most one minute. */
@@ -156,12 +164,15 @@ public final class QuantumItemDoctor {
         ItemStack old = detached(before);
         String id = old.getItemMeta().getPersistentDataContainer().get(ID, PersistentDataType.STRING);
         require("Unsupported or private item.", id != null && id.matches("[A-Z0-9_]{1,120}") && old.getAmount() == 1
-            && !StackUtils.isBlacklisted(old) && !id.contains("QUANTUM_STORAGE") && !id.contains("BACKPACK"));
+            && !StackUtils.isBlacklisted(old) && !id.contains("QUANTUM_STORAGE") && !id.contains("BACKPACK")
+            && !id.startsWith("DK2_") && !id.startsWith("IE_MOB_DATA_CARD") && !id.startsWith("NTW_REMOTE"));
         var definition = SlimefunItem.getById(id);
         require("Item is unavailable.", definition != null && !definition.isDisabled() && id.equals(definition.getId())
             && !(definition instanceof NetworkQuantumStorage));
         ItemStack fresh = detached(definition.getItem().serializeAsBytes());
-        ItemStack recipe = detached(definition.getRecipeOutput().serializeAsBytes());
+        ItemStack output = definition.getRecipeOutput();
+        require("No recipe output to verify.", output != null);
+        ItemStack recipe = detached(output.serializeAsBytes());
         fresh.setAmount(1);
         recipe.setAmount(1);
         require("Recipe differs from the registered item.", Arrays.equals(fresh.serializeAsBytes(), recipe.serializeAsBytes()));
@@ -203,6 +214,8 @@ public final class QuantumItemDoctor {
         ItemStack original = s.cache.getItemStack();
         ItemStack candidate = detached(s.after);
         ItemStack display = detached(s.replacement);
+        require("Storage changed before writing.", owned(loc, s) && original == s.cache.getItemStack()
+            && Arrays.equals(s.before, bytes(original)) && Arrays.equals(s.display, bytes(s.menu.getItemInSlot(ITEM_SLOT))));
         try {
             // No slot callback between the ownership check and readback. The menu still marks itself dirty.
             s.menu.replaceExistingItem(ITEM_SLOT, display, false);
@@ -224,10 +237,10 @@ public final class QuantumItemDoctor {
                 require("Rollback could not be verified.", owned(loc, s) && Arrays.equals(s.display, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
                     && Arrays.equals(s.before, bytes(s.cache.getItemStack())));
             } catch (RuntimeException | LinkageError rollback) {
-                failure.addSuppressed(rollback);
+                if (failure != rollback) failure.addSuppressed(rollback);
                 throw new UncertainWrite(loc, failure);
             }
-            throw failure;
+            throw new Refused("Write failed. Original display and cache verified.");
         }
     }
 }

@@ -236,12 +236,19 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
                      "x2147483666 COPPER_WIRE (presentation differs)", "x11 COPPER_WIRE (other metadata or material differs)",
                      "Networks storage scan finished. No writes."):
             require(line in output, f"Storage preview missing {line}")
+        require(output.count("Quantum storage changed. Preview again.") == 2
+                and output.count("Quantum model updated and read back: COPPER_WIRE x2147483666.") == 1
+                and "Quantum update refused: Additional metadata differs. Item protected." in output
+                and "Quantum preview missing, expired or already used." in output,
+                "Live quantum protection or confirmation outcome differs")
         for phase, updated in (("preview", 0), ("repair", 1)):
             require(re.search(rf"Item update {phase} [|] scanned 2 [|] candidates 1 [|] updated {updated} "
                               r"[|] protected 1 [|] failures 0", output),
                     f"Ordinary inventory {phase} counts differ")
         require("Private Networks drawer templates are excluded" in output,
                 "Server preview did not report drawer coverage")
+    if item_update and stage == "verify":
+        require("Verified quantum model and stock after restart" in output, "Quantum restart proof missing")
     if stage == "repair":
         operation = "item update" if item_update else "numeric"
         require(output.count(f"Networks private drawer {operation} Doctor verified 1 template(s).") == 1,
