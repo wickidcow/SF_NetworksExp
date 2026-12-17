@@ -30,6 +30,12 @@ PAPER_PINS = {
     "26.3-273": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
     "26.4-64": "0836f9303b8a4e5b251c6029965f81447105d6123247a9e53ed9c212a47a6bea",
 }
+# Published IE2 2.0.24 and its exact Libby dependencies. Keep out of the Networks classpath.
+IE2_PINS = {
+    "SF_InfinityExpansion2.0.24.jar": "2f710d8c00eed6efa329d1e0e5ae9ee8622f936335acfdd4c04df05a7cb39840",
+    "kotlin-stdlib-2.3.21.jar": "6f64eac736db9434dd6925b4a518b9d1d17177652320c37916cf9ba3ce7d7d7a",
+    "kotlin-reflect-2.3.21.jar": "33e37d9dfa86c7a29ab34e975b5f4a1287b458878611051f3485652220c1a2cb",
+}
 MAP_SHA256 = "b7f8a5c3fc7ff2d1f377c84c4d7792301fbc0dde313dc28da0a93abcdf01972c"
 OWNER = "00000000-0000-0000-0000-000000000084"
 MAXIMUM = 2147483647
@@ -210,6 +216,7 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
     with log_path.open("w", encoding="utf-8") as log:
         child = subprocess.Popen(
             [str(java), "-Dnetworks.native.drawer.doctor=disposable",
+             f"-Dnetworks.native.drawer.ie2={str((plugins / 'InfinityExpansion2.jar').is_file()).lower()}",
              f"-Dnetworks.native.drawer.itemUpdate={str(item_update).lower()}", "-Dterminal.jline=false",
              "-Dterminal.ansi=false", "-Xms256M", "-Xmx1800M", "-jar", "server.jar", "--nogui"],
             cwd=root, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
@@ -230,6 +237,8 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
             and "NATIVE_DRAWER_DOCTOR_FAIL" not in output, f"Native {stage} oracle differs")
     require(not re.search(r"\bERROR\b|SQLITE_CONSTRAINT|unclean database shutdown|Accessing poi chunk off-main",
                           output, re.IGNORECASE), f"Native {stage} contains runtime errors, including shutdown")
+    if (plugins / "InfinityExpansion2.jar").is_file():
+        require(output.count("Verified IE2 registration: IE_ENDER_ESSENCE") == 1, "Missing real IE2 registration")
     if item_update and stage == "seed":
         for line in ("Quantum caches | match 0 | presentation 1 | other 1 | unknown 0 | untagged 0 | skipped 0 | failed 0",
                      "Drawer templates | match 1 | presentation 1 | other 0 | unknown 0 | untagged 1 | skipped 0 | failed 0",
@@ -273,7 +282,12 @@ def main() -> None:
     parser.add_argument("--networks-sha256", required=True)
     parser.add_argument("--item-update", action="store_true",
                         help="Preview ordinary inventory coverage, then update private templates in maintenance mode")
+    parser.add_argument("--ie2-dir", type=Path, help="Use the pinned IE2 release and Kotlin JARs for --item-update")
     args = parser.parse_args()
+    if args.ie2_dir:
+        require(args.item_update, "--ie2-dir requires --item-update")
+        for filename, checksum in IE2_PINS.items():
+            require(sha(args.ie2_dir / filename) == checksum, f"Wrong integration artifact: {filename}")
     head = ITEM_UPDATE_CORE if args.item_update else CORE_HEAD
     built = ITEM_UPDATE_CORE if args.item_update else CORE_BUILT_COMMIT
     require(args.core_head == head, "Not the exact v84 integration source")
@@ -323,6 +337,16 @@ def main() -> None:
     (plugins / "bStats/config.yml").write_text("enabled: false\n")
     shutil.copyfile(args.core, plugins / "Slimefun.jar")
     shutil.copyfile(args.networks, plugins / "Networks.jar")
+    if args.ie2_dir:
+        for filename, checksum in IE2_PINS.items():
+            if filename.startswith("kotlin-"):
+                module = filename.removesuffix("-2.3.21.jar")
+                dest = root / "libraries/org/jetbrains/kotlin" / module / "2.3.21" / filename
+                dest.parent.mkdir(parents=True, exist_ok=True)
+            else:
+                dest = plugins / "InfinityExpansion2.jar"
+            shutil.copyfile(args.ie2_dir / filename, dest)
+            require(sha(dest) == checksum, f"Changed integration artifact: {filename}")
     shutil.copyfile(ROOT / "tests/runtime/fixtures/v84-drawer-legacy-alias.properties",
                     plugins / "native-drawer-doctor-legacy-alias.properties")
     with zipfile.ZipFile(plugins / "NativeDrawerDoctorProbe.jar", "w") as jar:
@@ -330,7 +354,8 @@ def main() -> None:
             jar.write(compiled, compiled.relative_to(classes))
         jar.writestr("plugin.yml", "name: NativeDrawerDoctorProbe\nversion: 1.0\n"
                      "main: networksprobe.NativeDrawerDoctorProbe\napi-version: '1.21'\n"
-                     "depend: [Slimefun, Networks]\n")
+                     + ("depend: [Slimefun, Networks, InfinityExpansion2]\n" if args.ie2_dir
+                        else "depend: [Slimefun, Networks]\n"))
     (root / "eula.txt").write_text("eula=true\n")
     (root / "server.properties").write_text(
         "online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nlevel-name=drawer-doctor-disposable\n"
@@ -345,6 +370,8 @@ def main() -> None:
                 "core_sha256": args.core_sha256, "networks_sha256": args.networks_sha256,
                 "paper_build": args.paper_build, "server_sha256": PAPER_PINS[args.paper_build],
                 "map_sha256": MAP_SHA256}
+    if args.ie2_dir:
+        evidence["ie2_artifacts"] = IE2_PINS
     manifest = root / "inputs.json"
     manifest.write_text(json.dumps(evidence, indent=2) + "\n")
 

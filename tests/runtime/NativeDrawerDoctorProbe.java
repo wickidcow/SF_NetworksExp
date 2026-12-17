@@ -39,7 +39,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
     @Override public JavaPlugin getJavaPlugin() { return this; }
     @Override public String getBugTrackerURL() { return null; }
 
-    // Disposable registration for a real v84 alias, without requiring an IE installation.
+    private static final boolean REAL_IE2 = Boolean.getBoolean("networks.native.drawer.ie2");
     private static final String LEGACY = "IE_ENDER_ESSENCE";
     private static final float FROM = 2305060F;
     private static final float TO = 2302034F;
@@ -93,7 +93,14 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
             return;
         }
         try {
-            if (ITEM_UPDATE) {
+            if (REAL_IE2) {
+                var owner = Bukkit.getPluginManager().getPlugin("InfinityExpansion2");
+                var definition = SlimefunItem.getById(LEGACY);
+                require(ITEM_UPDATE && owner != null && owner.isEnabled() && definition != null
+                    && definition.getAddon().getJavaPlugin() == owner && !definition.isDisabled(),
+                    "Missing live IE2 item");
+                getLogger().info("Verified IE2 registration: " + LEGACY);
+            } else if (ITEM_UPDATE) {
                 require(SlimefunItem.getById(LEGACY) == null, "Disposable alias must not replace an addon");
                 var group = new ItemGroup(new NamespacedKey(this, "probe"), new ItemStack(Material.DIAMOND));
                 var stack = new SlimefunItemStack(LEGACY, Material.ENDER_PEARL, "Probe essence");
