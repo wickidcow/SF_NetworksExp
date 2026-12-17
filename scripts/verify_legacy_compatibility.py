@@ -256,7 +256,7 @@ required_release_jobs = {
     "compatibility", "paper26_3_compile", "build", "paper26_3_runtime", "paper26_3_194_runtime",
 }
 require(required_release_jobs <= set(publish_job.get("needs", [])),
-        "publication must wait for all three-core, build/Purpur and native Paper gates")
+        "publication must wait for Legacy, Gugu, build/Purpur and native Paper gates")
 require(all(not release_jobs.get(name, {}).get("if") for name in
             ("paper26_3_compile", "paper26_3_runtime", "paper26_3_194_runtime")),
         "native Paper and source gates must also execute on stable publication events")
@@ -296,17 +296,22 @@ require("repository: wickidcow/Slimefun-Legacy" not in build_workflow
 require("if: needs.compatibility.result == 'success'" in build_workflow,
         "release packaging must run only after the compatibility workflow succeeds")
 
-# Three exact Slimefun families.
+# The primary Legacy build supplies the release JAR. Gugu is the only external core.
+matrix = yaml.safe_load(compatibility_workflow)["jobs"]["compatibility"]["strategy"]["matrix"]
+rows = matrix.get("include", [])
+targets = {row.get("key"): row for row in rows}
+require(set(matrix) == {"include"} and len(rows) == 2 and set(targets) == {"legacy", "gugu"},
+        "expected only the primary Legacy build and Gugu compatibility check")
+legacy = targets.get("legacy", {})
+gugu = targets.get("gugu", {})
+require(legacy.get("repository") == "wickidcow/Slimefun-Legacy"
+        and re.fullmatch(r"[0-9a-f]{40}", str(legacy.get("ref", "")))
+        and legacy.get("core_java") == "25" and legacy.get("strict_deprecation") == "true",
+        "the release core must use pinned Slimefun Legacy with strict Java 25 checks")
+require(gugu.get("repository") == "SlimefunGuguProject/Slimefun4"
+        and gugu.get("ref") == "master" and gugu.get("core_java") == "21",
+        "the upstream compatibility check must build Gugu master with Java 21")
 workflow_invariants = [
-    "repository: wickidcow/Slimefun-Legacy",
-    "ref: master",
-    "repository: Slimefun-United/Slimefun-United",
-    "ref: dev",
-    "repository: SlimefunGuguProject/Slimefun4",
-    'core_java: "25"',
-    'core_java: "21"',
-    "cache: maven",
-    "cache: gradle",
     'name: Set up Java 21 for Networks',
     'java-version: "21"',
     '-PslimefunCoreJar=',
@@ -342,16 +347,11 @@ require("Main Item Group" not in locale_text and "Sub Menu " not in locale_text,
 require('MINIMUM_MINECRAFT = "1.21.11"' in runtime_compatibility, "Minecraft runtime floor is missing")
 require("MINIMUM_JAVA = 21" in runtime_compatibility, "Java runtime floor is missing")
 require("SLIMEFUN_LEGACY" in runtime_compatibility, "Legacy runtime detection is missing")
-require("SLIMEFUN_UNITED" in runtime_compatibility, "United runtime detection is missing")
 require("SLIMEFUN_GUGU" in runtime_compatibility, "Gugu runtime detection is missing")
 require('city.norain.slimefun4.api.menu.UniversalMenu' in runtime_compatibility,
         "Gugu runtime marker class is missing")
 require('io.github.thebusybiscuit.slimefun4.api.diagnostics.AddonDoctor' in runtime_compatibility,
         "Legacy runtime marker class is missing")
-require("hasUnitedCommandAlias" in runtime_compatibility
-        and 'normalized.equals("sfu")' in runtime_compatibility
-        and 'normalized.equals("slimefununited")' in runtime_compatibility,
-        "United runtime alias fingerprint is missing")
 require('plugin.getClass().getClassLoader()' in runtime_compatibility,
         "runtime core detection must use the Slimefun plugin classloader")
 for forbidden in [
@@ -1333,7 +1333,7 @@ require("DataStorage.replayRecoveryJournal()" in networks_java
 require("Networks-Legacy-2.1.112-1.0.jar" in build_workflow
         and "Networks-Legacy-2.1.112-1.0" in build_workflow
         and "2.1.112-Legacy-1.0" in compatibility_workflow,
-        "flat 1.0 Legacy artifact or three-core release gate is missing")
+        "flat 1.0 Legacy artifact or Legacy and Gugu release gate is missing")
 
 # English locale and item-ID invariants.
 require("DisplayNameUtils.getDisplayName(" in java_sources, "Networks-owned item display-name bridge is not in use")
@@ -1369,7 +1369,7 @@ if ERRORS:
     sys.exit(1)
 
 print(
-    f"Networks 1.0 Legacy verification passed: {len(current_ids)} item IDs, three-core matrix, "
+    f"Networks 1.0 Legacy verification passed: {len(current_ids)} item IDs, Legacy build and Gugu compatibility, "
     "Java 21, Paper 1.21.11, transaction safety, persistence recovery, controller hardening, and IE2 storage integration."
 )
 

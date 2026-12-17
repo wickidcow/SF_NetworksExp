@@ -63,7 +63,7 @@ jobs:
           if-no-files-found: warn
 
   compatibility:
-    name: Gate universal release on all supported cores
+    name: Build Slimefun Legacy and check Gugu compatibility
     uses: ./.github/workflows/compatibility.yml
 
   paper26_3_compile:

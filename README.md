@@ -39,10 +39,10 @@ the same item from that Quantum Storage instead of draining the Cell inventory i
 
 ## 🛡️ Slimefun Legacy maintenance
 
-Current stability work includes:
+Slimefun Legacy is the primary release target. [Gugu Slimefun](https://github.com/SlimefunGuguProject/Slimefun4) is the only external core tested by GitHub Actions. Packaging uses the verified Legacy core after both builds pass.
 
-- Slimefun Legacy as the primary/release-blocking target;
-- compatibility checks against other Slimefun API-family implementations where useful;
+### Stability and storage safeguards
+
 - preservation of hundreds of existing item IDs, recipes, namespaces, and placed blocks;
 - transfer rollback and post-deposit compensation diagnostics;
 - transactional drawer amount snapshots;

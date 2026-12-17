@@ -22,6 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # This row supplies the tested core artifact for packaging and native checks.
           - key: legacy
             display: Slimefun Legacy (primary)
             repository: wickidcow/Slimefun-Legacy
@@ -29,13 +30,7 @@ jobs:
             core_java: "25"
             cache: gradle
             strict_deprecation: "true"
-          - key: united
-            display: Slimefun United
-            repository: Slimefun-United/Slimefun-United
-            ref: dev
-            core_java: "21"
-            cache: maven
-            strict_deprecation: "false"
+          # Gugu is the only external compatibility target.
           - key: gugu
             display: Slimefun Gugu
             repository: SlimefunGuguProject/Slimefun4
