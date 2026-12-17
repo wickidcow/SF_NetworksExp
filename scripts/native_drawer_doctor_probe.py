@@ -241,6 +241,12 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
                 and "Quantum update refused: Additional metadata differs. Item protected." in output
                 and "Quantum preview missing, expired or already used." in output,
                 "Live quantum protection or confirmation outcome differs")
+        require(output.count("Quantum bulk preview: 3 eligible, 2 skipped, 0 over byte budget.") == 1
+                and output.count("Quantum bulk complete: 2 verified, 1 skipped.") == 1
+                and output.count("Quantum updated: IE_ENDER_ESSENCE x2147483667 ") == 1
+                and output.count("Quantum updated: COPPER_WIRE x2147483668 ") == 1
+                and output.count("Quantum skipped: COPPER_WIRE x2147483669 ") == 1,
+                "Bulk preview, approved alias, or stale cache outcome differs")
         for phase, updated in (("preview", 0), ("repair", 1)):
             require(re.search(rf"Item update {phase} [|] scanned 2 [|] candidates 1 [|] updated {updated} "
                               r"[|] protected 1 [|] failures 0", output),

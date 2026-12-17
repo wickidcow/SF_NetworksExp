@@ -10,6 +10,10 @@ import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
 import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
+import io.github.thebusybiscuit.slimefun4.api.items.ItemGroup;
+import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
+import io.github.thebusybiscuit.slimefun4.api.SlimefunAddon;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,7 +35,17 @@ import org.bukkit.scheduler.BukkitRunnable;
  * performed only by the ordinary Doctor command and actual owner
  * callback. No test grant, substitute database, direct UPDATE or cache rewrite.
  */
-public final class NativeDrawerDoctorProbe extends JavaPlugin {
+public final class NativeDrawerDoctorProbe extends JavaPlugin implements SlimefunAddon {
+    @Override public JavaPlugin getJavaPlugin() { return this; }
+    @Override public String getBugTrackerURL() { return null; }
+
+    // Disposable registration for a real v84 alias, without requiring an IE installation.
+    private static final String LEGACY = "IE_ENDER_ESSENCE";
+    private static final float FROM = 2305060F;
+    private static final float TO = 2302034F;
+    private int bulkPhase;
+    private Location bulkLocation(int index) { return machine().clone().add(0, 0, index); }
+
     private static final boolean ITEM_UPDATE = Boolean.getBoolean("networks.native.drawer.itemUpdate");
     private static final String VERIFIED = "Networks private drawer " + (ITEM_UPDATE ? "item update" : "numeric")
         + " Doctor verified 1 template(s).";
@@ -79,6 +93,12 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             return;
         }
         try {
+            if (ITEM_UPDATE) {
+                require(SlimefunItem.getById(LEGACY) == null, "Disposable alias must not replace an addon");
+                var group = new ItemGroup(new NamespacedKey(this, "probe"), new ItemStack(Material.DIAMOND));
+                var stack = new SlimefunItemStack(LEGACY, Material.ENDER_PEARL, "Probe essence");
+                new SlimefunItem(group, stack, RecipeType.NULL, new ItemStack[9]).register(this);
+            }
             phase = Files.readString(file("phase.txt")).strip();
             require(List.of("seed", "repair", "verify").contains(phase), "Unknown fixture phase");
             if (!phase.equals("seed")) {
@@ -259,20 +279,74 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             }
             verifyChest();
             if (!machineCreated) {
-                var location = machine();
-                require(StorageCacheUtils.getBlock(location) == null && location.getBlock().getType().isAir(),
-                    "Quantum probe would replace existing data");
-                location.getBlock().setType(SlimefunItem.getById(MACHINE).getItem().getType());
-                var controller = Slimefun.getDatabaseManager().getBlockDataController();
-                var data = controller.createBlock(location, MACHINE);
-                if (!data.isDataLoaded()) controller.loadBlockData(data);
+                for (int index = 0; index <= 4; index++) {
+                    var location = bulkLocation(index);
+                    require(StorageCacheUtils.getBlock(location) == null && location.getBlock().getType().isAir(),
+                        "Quantum probe would replace existing data");
+                    location.getBlock().setType(SlimefunItem.getById(MACHINE).getItem().getType());
+                    var controller = Slimefun.getDatabaseManager().getBlockDataController();
+                    var data = controller.createBlock(location, MACHINE);
+                    if (!data.isDataLoaded()) controller.loadBlockData(data);
+                }
                 machineCreated = true;
                 return false;
             }
-            if (!exerciseQuantum()) return false;
+            if (bulkPhase == 0) {
+                for (int i = 1; i <= 4; i++) {
+                    if (StorageCacheUtils.getMenu(bulkLocation(i)) == null
+                        || NetworkQuantumStorage.getCaches().get(bulkLocation(i)) == null) return false;
+                }
+                if (!exerciseQuantum()) return false;
+                for (int i = 1; i <= 4; i++) {
+                    var menu = StorageCacheUtils.getMenu(bulkLocation(i));
+                    menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.DIAMOND, 64));
+                    NetworkQuantumStorage.setItem(menu, bulkTemplate(i, false), STOCK + i);
+                }
+                console("bulk " + machine().getWorld().getName());
+                bulkPhase = 1;
+                return false;
+            }
+            if (bulkPhase == 1) {
+                if (token() == null) return false;
+                verifyBulk(false);
+                StorageCacheUtils.getMenu(bulkLocation(3)).replaceExistingItem(
+                    NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.GOLD_INGOT, 64));
+                console("confirm " + token());
+                require(token() == null, "Bulk confirmation not consumed");
+                bulkPhase = 2;
+                return false;
+            }
+            if (bulkPhase++ < 5) return false;
+            verifyBulk(true);
         }
         require(!Networks.getDataSource().isQuarantined(), "Seed SQL quarantined");
         return true;
+    }
+
+    private ItemStack bulkTemplate(int index, boolean updated) {
+        ItemStack item = index == 1 ? registered(LEGACY, TO) : registered(WIRE, WIRE_MODEL);
+        if (!updated || index > 2) {
+            var meta = item.getItemMeta();
+            var model = meta.getCustomModelDataComponent();
+            model.setFloats(List.of(index == 1 || index == 4 ? FROM : 0F));
+            meta.setCustomModelDataComponent(model);
+            require(item.setItemMeta(meta), "Cannot seed bulk model");
+        }
+        return item;
+    }
+
+    private void verifyBulk(boolean updated) {
+        for (int i = 1; i <= 4; i++) {
+            var loc = bulkLocation(i);
+            var cache = NetworkQuantumStorage.getCaches().get(loc);
+            var output = StorageCacheUtils.getMenu(loc).getItemInSlot(NetworkQuantumStorage.OUTPUT_SLOT);
+            require(cache.getAmountLong() == STOCK + i && !cache.isVoidExcess()
+                && Long.toString(STOCK + i).equals(StorageCacheUtils.getBlock(loc).getData(NetworkQuantumStorage.BS_AMOUNT))
+                && output != null && output.getAmount() == 64
+                && output.getType() == (updated && i == 3 ? Material.GOLD_INGOT : Material.DIAMOND)
+                && Arrays.equals(cache.getItemStack().serializeAsBytes(), bulkTemplate(i, updated).serializeAsBytes()),
+                "Bulk template or ledger mismatch at index " + i);
+        }
     }
 
     private static String token() throws Exception {
@@ -413,6 +487,11 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             var cache = NetworkQuantumStorage.getCaches().get(machine());
             if (cache == null || StorageCacheUtils.getMenu(machine()) == null) return false;
             verifyQuantum(cache);
+            for (int i = 1; i <= 4; i++) {
+                if (NetworkQuantumStorage.getCaches().get(bulkLocation(i)) == null
+                    || StorageCacheUtils.getMenu(bulkLocation(i)) == null) return false;
+            }
+            verifyBulk(true);
             getLogger().info("Verified quantum model and stock after restart");
         }
         require(first.getStoredItemsMap().get(id("wire")).getAmount() == BIG, "Maximum balance changed");
