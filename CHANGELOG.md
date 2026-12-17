@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.72 — storage inspection and Quantum Storage model updates
+
+- Compare loaded Quantum Storage, drawer catalogs and six IE2 tiers with registered items. Report alias conflicts and transfer holds without changing storage.
+- Preview one or up to 16 quantum model changes, then recheck each selected store on confirmation. Preserve stock, private metadata and native display lore.
+- Reject shared item copies and unexpected mutations during drawer transfers, encoding and rollback. Keep GuGu as the sole upstream Slimefun compatibility check.
+
+See the [operator notes](docs/releases/1.0.72.md) for scope and backup guidance.
+
 ## 1.0.71 — bounded bulk Quantum Storage admission
 
 - Introduce opt-in long-quantity admission for large producer batches with one bounded cache mutation and a final synchronization receipt. Preserve existing integer callers, configured void behavior, storage identities and serialized quantities.
