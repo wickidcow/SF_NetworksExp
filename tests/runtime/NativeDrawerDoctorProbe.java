@@ -18,16 +18,23 @@ import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
 
 /**
- * Disposable native core/Networks pairing fixture. The numeric update is
- * performed only by the ordinary confirmed Doctor command and actual owner
+ * Disposable native core/Networks pairing fixture. The model update is
+ * performed only by the ordinary Doctor command and actual owner
  * callback. No test grant, substitute database, direct UPDATE or cache rewrite.
  */
 public final class NativeDrawerDoctorProbe extends JavaPlugin {
+    private static final boolean ITEM_UPDATE = Boolean.getBoolean("networks.native.drawer.itemUpdate");
+    private static final String VERIFIED = "Networks private drawer " + (ITEM_UPDATE ? "item update" : "numeric")
+        + " Doctor verified 1 template(s).";
+    // The item update must agree with the unmodified recipe. Only numeric sync accepts extra lanes.
+    private static final List<Float> HISTORICAL = ITEM_UPDATE ? List.of(0F) : List.of(0F, 19F);
     private static final String DRAWER = "NTW_EXPANSION_CARGO_STORAGE_UNIT_13";
     private static final String WIRE = "COPPER_WIRE";
     private static final String STEEL = "STEEL_INGOT";
@@ -42,6 +49,8 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private boolean created;
     private boolean seeded;
     private boolean started;
+    private boolean inventoryUpdateStarted;
+    private byte[] chestBefore;
     private boolean requested;
     private boolean legacyCodecChecked;
     private String phase;
@@ -69,7 +78,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             if (phase.equals("repair")) {
                 ownerProof = new java.util.logging.Handler() {
                     @Override public void publish(java.util.logging.LogRecord record) {
-                        if (record.getMessage().contains("Networks private drawer numeric Doctor verified 1 template(s).")) {
+                        if (record.getMessage().contains(VERIFIED)) {
                             ownerVerified.incrementAndGet();
                         }
                     }
@@ -114,6 +123,25 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         }.runTaskTimer(this, 40L, 5L);
     }
 
+    private ItemStack chestItem(int slot) {
+        var block = placed().clone().add(5, 0, 0).getBlock();
+        require(block.getState() instanceof org.bukkit.block.Chest, "Scan control chest missing");
+        return ((org.bukkit.block.Chest) block.getState()).getBlockInventory().getItem(slot);
+    }
+
+    private void verifyProtectedItem() throws Exception {
+        require(Arrays.equals(Files.readAllBytes(file("protected.bin")), chestItem(1).serializeAsBytes()),
+            "Server scan or maintenance changed an owner-bound item");
+    }
+
+    private void verifyChest() throws Exception {
+        verifyProtectedItem();
+        ItemStack expected = registered(WIRE, WIRE_MODEL);
+        expected.setAmount(17);
+        require(Arrays.equals(expected.serializeAsBytes(), chestItem(0).serializeAsBytes()),
+            "Ordinary inventory update did not preserve all 17 items and approved metadata");
+    }
+
     private boolean seed() throws Exception {
         require(!DataSource.isDrawerStorageUnavailable(), "Normal startup did not admit storage");
         var definition = SlimefunItem.getById(DRAWER);
@@ -132,14 +160,26 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             ItemStack old = registered(WIRE, WIRE_MODEL);
             var meta = old.getItemMeta();
             var model = meta.getCustomModelDataComponent();
-            // Deliberate historical numeric lane with an unrelated extra lane.
-            // The complete before/after ItemStack comparison must retain it.
-            model.setFloats(List.of(0F, 19F));
+            model.setFloats(HISTORICAL);
             meta.setCustomModelDataComponent(model);
             require(old.setItemMeta(meta), "Could not make historical numeric fixture");
             require(DataSource.getItemStack(DataSource.getBase64String(old)).getItemMeta()
-                    .getCustomModelDataComponent().getFloats().equals(List.of(0F, 19F)),
+                    .getCustomModelDataComponent().getFloats().equals(HISTORICAL),
                 "Historical model already normalized before database seed");
+            if (ITEM_UPDATE) {
+                var block = placed().clone().add(5, 0, 0).getBlock();
+                require(block.getType().isAir(), "Scan control would replace an existing block");
+                block.setType(Material.CHEST);
+                ItemStack control = old.asQuantity(17);
+                chestBefore = control.serializeAsBytes();
+                var inventory = ((org.bukkit.block.Chest) block.getState()).getBlockInventory();
+                inventory.setItem(0, control);
+                ItemStack protectedItem = old.asQuantity(11);
+                protectedItem.editMeta(data -> data.getPersistentDataContainer().set(
+                    new NamespacedKey(this, "private_owner"), PersistentDataType.STRING, OWNER.toString()));
+                Files.write(file("protected.bin"), protectedItem.serializeAsBytes());
+                inventory.setItem(1, protectedItem);
+            }
             ItemStack canonical = registered(STEEL, STEEL_MODEL);
             ItemStack vanilla = new ItemStack(Material.DIAMOND);
             var owner = Bukkit.getOfflinePlayer(OWNER);
@@ -170,6 +210,25 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         }
         if (Networks.getQueryQueue().getTaskAmount() != 0 || DataStorage.isSaveInFlight()
                 || DataStorage.getPendingAmountChangeCount() != 0) return false;
+        if (ITEM_UPDATE) {
+            var doctor = Slimefun.getItemDoctorService().getResourcePackDoctor();
+            if (!started) {
+                require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "sf doctor update scan"),
+                    "Preview command unavailable");
+                started = true;
+                return false;
+            }
+            if (doctor.isSweepActive()) return false;
+            if (!inventoryUpdateStarted) {
+                verifyProtectedItem();
+                require(Arrays.equals(chestBefore, chestItem(0).serializeAsBytes()), "Preview changed chest contents");
+                require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "sf doctor update auto"),
+                    "Inventory repair command unavailable");
+                inventoryUpdateStarted = true;
+                return false;
+            }
+            verifyChest();
+        }
         require(!Networks.getDataSource().isQuarantined(), "Seed SQL quarantined");
         return true;
     }
@@ -185,7 +244,8 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
             "Expected the actual sterile maintenance definition");
         var doctor = Slimefun.getItemDoctorService().getResourcePackDoctor();
         if (!started) {
-            require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "sf doctor rp sync confirm"),
+            require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(),
+                    ITEM_UPDATE ? "sf doctor update networks" : "sf doctor rp sync confirm"),
                 "Actual confirmed Doctor command unavailable");
             started = true;
         }
@@ -232,6 +292,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
                 && second.getSizeType() == StorageUnitType.END_GAME_MAX, "Drawer tier changed");
         require(first.getStoredItemsMap().size() == 2 && second.getStoredItemsMap().size() == 2,
             "Stored item IDs changed");
+        if (ITEM_UPDATE) verifyChest();
         require(first.getStoredItemsMap().get(id("wire")).getAmount() == BIG, "Maximum balance changed");
         require(second.getStoredItemsMap().get(id("wire")).getAmount() == SECOND, "Portable balance changed");
         require(first.getStoredItemsMap().get(id("steel")).getAmount() == CONTROL, "Canonical balance changed");
@@ -245,11 +306,11 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         // snapshots. Runtime samples alone would hide historic model drift.
         ItemStack before = DataSource.getItemStack(Files.readString(file("wire-before.txt")));
         ItemStack after = DataSource.getItemStack(Files.readString(file("wire-after.txt")));
-        require(before.getItemMeta().getCustomModelDataComponent().getFloats().equals(List.of(0F, 19F)),
+        require(before.getItemMeta().getCustomModelDataComponent().getFloats().equals(HISTORICAL),
             "Saved historic model bytes differ");
         var meta = before.getItemMeta();
         var model = meta.getCustomModelDataComponent();
-        model.setFloats(List.of(WIRE_MODEL, 19F));
+        model.setFloats(ITEM_UPDATE ? List.of(WIRE_MODEL) : List.of(WIRE_MODEL, 19F));
         meta.setCustomModelDataComponent(model);
         require(before.setItemMeta(meta) && Arrays.equals(before.serializeAsBytes(), after.serializeAsBytes()),
             "Persisted repair changed something other than the first numeric model");

@@ -21,6 +21,7 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+ITEM_UPDATE_CORE = "57184d9446be8751866e30c4a1aca764f0421b38"
 CORE_HEAD = "3cb1302d8965ab8142cd633b852faf8c93bfdbee"
 # PR checkout used this merge commit; its tree is exactly CORE_HEAD.
 CORE_BUILT_COMMIT = "f4898309dc09da438c4d385c77259a923257399e"
@@ -122,8 +123,25 @@ def require_repair(before: dict, after: dict, wire: str) -> None:
     require(changed == {wire}, "Doctor must change exactly the historical wire template")
 
 
-def require_archive(db: Path, before: dict, after: dict, wire: str, backend: str) -> str:
+def require_archive(db: Path, before: dict, after: dict, wire: str, backend: str, item_update: bool) -> str:
     archives = list(db.parent.glob(RECEIPT + ".archive-*"))
+    # Bind the only owner-verified pass to the exact core checkpoint and both observed ledgers.
+    journal_root = db.parent.parent / "Slimefun/backups/resource-pack-doctor"
+    if item_update:
+        journals = list(journal_root.glob("*/networks-items.sha256"))
+        require(len(journals) == 1, "Expected one core item update backup")
+        policy = journals[0].read_bytes().decode("ascii")
+        require(re.fullmatch("[0-9a-f]{64}", policy) is not None, "Invalid item update checkpoint")
+        context = f"drawer-items-v1:{journals[0].parent.name}:{policy}"
+    else:
+        journals = list(journal_root.glob("*/numeric-refresh.sha256"))
+        require(len(journals) == 1, "Expected one core numeric Doctor backup")
+        policy = journals[0].read_bytes().decode("ascii")
+        require(re.fullmatch("sync-v1:" + MAP_SHA256 + r":[0-9a-f]{64}:[0-9a-f]{64}", policy) is not None,
+                "Core sync checkpoint does not match the pinned map")
+        context = f"slimefun:networks:drawers:v1\n{journals[0].parent.name}\nsync\n{policy}"
+    grant = hashlib.sha256(context.encode()).hexdigest()
+    baseline, final = before["ledger_sha256"], after["ledger_sha256"]
     with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as sql:
         if backend == "file":
             require(not sql.execute("SELECT 1 FROM sqlite_master WHERE name IN "
@@ -131,41 +149,32 @@ def require_archive(db: Path, before: dict, after: dict, wire: str, backend: str
                     "File receipt run created SQL receipt tables")
             require(len(archives) == 1 and archives[0].name.endswith(sha(archives[0])),
                     "Missing exact archived before-image receipt")
-            require(before["templates"][wire].encode() in archives[0].read_bytes(),
-                    "Archived receipt did not retain the old serialized template")
-            return sha(archives[0])
-        require(backend == "sqlite" and not archives, "Mixed or unknown receipt backend")
-        passes = sql.execute("SELECT Authorization, Baseline, FinalLedger, State, ReceiptCount, DatabaseIdentity "
-                             "FROM NetworksDoctorPass").fetchall()
-        batches = sql.execute("SELECT Authorization, Ordinal, BeforeLedger, AfterLedger, Digest, Payload "
-                              "FROM NetworksDoctorBatch").fetchall()
-    # Bind the only owner-verified pass to the exact core checkpoint and both observed ledgers.
-    journal_root = db.parent.parent / "Slimefun/backups/resource-pack-doctor"
-    journals = list(journal_root.glob("*/numeric-refresh.sha256"))
-    require(len(journals) == 1, "Expected one core numeric Doctor backup")
-    policy = journals[0].read_bytes().decode("ascii")
-    require(re.fullmatch("sync-v1:" + MAP_SHA256 + r":[0-9a-f]{64}:[0-9a-f]{64}", policy) is not None,
-            "Core sync checkpoint does not match the pinned map")
-    context = f"slimefun:networks:drawers:v1\n{journals[0].parent.name}\nsync\n{policy}"
-    grant = hashlib.sha256(context.encode()).hexdigest()
-    baseline, final = before["ledger_sha256"], after["ledger_sha256"]
-    require(len(passes) == 1 and passes[0][:5] == (grant, baseline, final, 1, 1),
-            "SQL owner verification or receipt count differs")
-    require(len(batches) == 1 and batches[0][:4] == (grant, 0, baseline, final),
-            "SQL archive does not cover the original and final ledgers")
-    digest, payload = batches[0][4:]
-    require(hashlib.sha256(payload).hexdigest() == digest, "SQL archive payload hash differs")
+            payload = archives[0].read_bytes()
+            digest = sha(archives[0])
+        else:
+            require(backend == "sqlite" and not archives, "Mixed or unknown receipt backend")
+            passes = sql.execute("SELECT Authorization, Baseline, FinalLedger, State, ReceiptCount, DatabaseIdentity "
+                                 "FROM NetworksDoctorPass").fetchall()
+            batches = sql.execute("SELECT Authorization, Ordinal, BeforeLedger, AfterLedger, Digest, Payload "
+                                  "FROM NetworksDoctorBatch").fetchall()
+            require(len(passes) == 1 and passes[0][:5] == (grant, baseline, final, 1, 1),
+                    "SQL owner verification or receipt count differs")
+            require(len(batches) == 1 and batches[0][:4] == (grant, 0, baseline, final),
+                    "SQL archive does not cover the original and final ledgers")
+            digest, payload = batches[0][4:]
+            require(hashlib.sha256(payload).hexdigest() == digest, "SQL archive payload hash differs")
     lines = payload.split(b"\n", 8)
-    require(len(lines) == 8 and lines[-1] == b"", "Expected one canonical SQL archive row")
+    require(len(lines) == 8 and lines[-1] == b"", "Expected one canonical archive row")
     path = Path(base64.b64decode(lines[1], validate=True).decode("utf-8"))
     file_key = base64.b64decode(lines[2], validate=True)
     require(path == db.resolve() and file_key and base64.b64encode(file_key) == lines[2],
-            "SQL archive database identity differs")
-    identity = hashlib.sha256()
-    for field in (str(path).encode(), file_key):
-        identity.update(len(field).to_bytes(4, "big"))
-        identity.update(field)
-    require(identity.hexdigest() == passes[0][5], "SQL pass identity differs from its archived database")
+            "Archive database identity differs")
+    if backend == "sqlite":
+        identity = hashlib.sha256()
+        for field in (str(path).encode(), file_key):
+            identity.update(len(field).to_bytes(4, "big"))
+            identity.update(field)
+        require(identity.hexdigest() == passes[0][5], "SQL pass identity differs from its archived database")
     if os.name == "nt":
         require(re.fullmatch(rb"ntfs:[a-f0-9]{8}:[a-f0-9]{16}", file_key) is not None,
                 "Missing native NTFS identity")
@@ -179,7 +188,7 @@ def require_archive(db: Path, before: dict, after: dict, wire: str, backend: str
         b"\t".join([wire.encode(), base64.b64encode(old) if folded else old, new]), b"",
     ])
     require(payload == body + hashlib.sha256(body).hexdigest().encode() + b"\n",
-            "SQL archive must retain the exact before and after template and canonical checksum")
+            "Archive must retain the exact before and after template and canonical checksum")
     return digest
 
 
@@ -192,7 +201,7 @@ def maintenance_mode(config: Path, enabled: bool) -> None:
     config.write_text(updated, encoding="utf-8")
 
 
-def boot(root: Path, java: Path, stage: str) -> int:
+def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
     plugins = root / "plugins"
     proof = plugins / "native-drawer-doctor-result.txt"
     proof.unlink(missing_ok=True)
@@ -200,7 +209,8 @@ def boot(root: Path, java: Path, stage: str) -> int:
     log_path = root / f"{stage}-console.log"
     with log_path.open("w", encoding="utf-8") as log:
         child = subprocess.Popen(
-            [str(java), "-Dnetworks.native.drawer.doctor=disposable", "-Dterminal.jline=false",
+            [str(java), "-Dnetworks.native.drawer.doctor=disposable",
+             f"-Dnetworks.native.drawer.itemUpdate={str(item_update).lower()}", "-Dterminal.jline=false",
              "-Dterminal.ansi=false", "-Xms256M", "-Xmx1800M", "-jar", "server.jar", "--nogui"],
             cwd=root, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -220,8 +230,16 @@ def boot(root: Path, java: Path, stage: str) -> int:
             and "NATIVE_DRAWER_DOCTOR_FAIL" not in output, f"Native {stage} oracle differs")
     require(not re.search(r"\bERROR\b|SQLITE_CONSTRAINT|unclean database shutdown|Accessing poi chunk off-main",
                           output, re.IGNORECASE), f"Native {stage} contains runtime errors, including shutdown")
+    if item_update and stage == "seed":
+        for phase, updated in (("preview", 0), ("repair", 1)):
+            require(re.search(rf"Item update {phase} [|] scanned 2 [|] candidates 1 [|] updated {updated} "
+                              r"[|] protected 1 [|] failures 0", output),
+                    f"Ordinary inventory {phase} counts differ")
+        require("Private Networks drawer templates are excluded" in output,
+                "Server preview did not report drawer coverage")
     if stage == "repair":
-        require(output.count("Networks private drawer numeric Doctor verified 1 template(s).") == 1,
+        operation = "item update" if item_update else "numeric"
+        require(output.count(f"Networks private drawer {operation} Doctor verified 1 template(s).") == 1,
                 "Addon final readback/retirement was not verified")
     return child.pid
 
@@ -235,8 +253,12 @@ def main() -> None:
     parser.add_argument("--networks-head", required=True)
     parser.add_argument("--core-sha256", required=True)
     parser.add_argument("--networks-sha256", required=True)
+    parser.add_argument("--item-update", action="store_true",
+                        help="Preview ordinary inventory coverage, then update private templates in maintenance mode")
     args = parser.parse_args()
-    require(args.core_head == CORE_HEAD, "Not the exact v84 integration source")
+    head = ITEM_UPDATE_CORE if args.item_update else CORE_HEAD
+    built = ITEM_UPDATE_CORE if args.item_update else CORE_BUILT_COMMIT
+    require(args.core_head == head, "Not the exact v84 integration source")
     require(re.fullmatch(r"[0-9a-f]{40}", args.networks_head) is not None, "Exact Networks source missing")
     for path, digest in ((args.core, args.core_sha256), (args.networks, args.networks_sha256),
                          (args.server, PAPER_PINS[args.paper_build])):
@@ -245,7 +267,7 @@ def main() -> None:
         require(hashlib.sha256(jar.read("item-models.yml")).hexdigest() == MAP_SHA256, "Exact v84 model map mismatch")
         properties = dict(line.split("=", 1) for line in jar.read("git.properties").decode().splitlines()
                           if line and not line.startswith("#") and "=" in line)
-        require(properties.get("git.source.commit") == CORE_BUILT_COMMIT
+        require(properties.get("git.source.commit") == built
                 and properties.get("git.build.version") == "4.1.84", "Embedded exact v84 source/version mismatch")
     root = args.work_dir.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -299,7 +321,8 @@ def main() -> None:
         '{"block":"minecraft:stone","height":2},{"block":"minecraft:grass_block","height":1}],'
         '"biome":"minecraft:plains"}\nspawn-protection=0\npause-when-empty-seconds=-1\n')
     (root / "bukkit.yml").write_text("settings:\n  allow-end: false\n")
-    evidence = {"receipt_backend": backend, "core_head": args.core_head, "core_built_commit": CORE_BUILT_COMMIT,
+    evidence = {"receipt_backend": backend, "core_head": args.core_head, "core_built_commit": built,
+                "item_update": args.item_update,
                 "networks_head": args.networks_head, "mojang_sha256": expected,
                 "core_sha256": args.core_sha256, "networks_sha256": args.networks_sha256,
                 "paper_build": args.paper_build, "server_sha256": PAPER_PINS[args.paper_build],
@@ -309,30 +332,30 @@ def main() -> None:
 
     db = plugins / "Networks/CargoStorageUnits.db"
     config = plugins / "Networks/config.yml"
-    seed_pid = boot(root, java, "seed")
+    seed_pid = boot(root, java, "seed", args.item_update)
     ids = read_ids(plugins / "native-drawer-doctor-ids.properties")
     before = snapshot(db)
     require_seed(before, ids)
     (root / "seed-ledger.json").write_text(json.dumps(before, indent=2))
     maintenance_mode(config, True)
-    repair_pid = boot(root, java, "repair")
+    repair_pid = boot(root, java, "repair", args.item_update)
     after = snapshot(db)
     require_repair(before, after, ids["wire"])
     (root / "repaired-ledger.json").write_text(json.dumps(after, indent=2))
     require(not (db.parent / RECEIPT).exists() and not (db.parent / (RECEIPT + ".tmp")).exists()
             and not (db.parent / "CargoStorageUnits.doctor-completion.pending").exists()
             and not (plugins / "Slimefun/networks-drawers.pending").exists(), "Pending migration receipt survived")
-    archive_digest = require_archive(db, before, after, ids["wire"], backend)
+    archive_digest = require_archive(db, before, after, ids["wire"], backend, args.item_update)
     backups = list((db.parent / "doctor-drawer-backups").glob("*/verified-before-images"))
     require(len(backups) == 1 and snapshot(backups[0].parent / db.name) == before,
             "Independent pre-migration backup differs from stopped original")
     (plugins / "native-drawer-doctor-wire-before.txt").write_bytes(before["templates"][ids["wire"]].encode())
     (plugins / "native-drawer-doctor-wire-after.txt").write_bytes(after["templates"][ids["wire"]].encode())
     maintenance_mode(config, False)
-    verify_pid = boot(root, java, "verify")
+    verify_pid = boot(root, java, "verify", args.item_update)
     require(len({seed_pid, repair_pid, verify_pid}) == 3, "Three separate server JVMs required")
     require(snapshot(db) == after, "Ordinary restart mutated the verified ledger")
-    require(require_archive(db, before, after, ids["wire"], backend) == archive_digest,
+    require(require_archive(db, before, after, ids["wire"], backend, args.item_update) == archive_digest,
             "Ordinary restart changed archived receipt evidence")
     evidence.update(result="PASS", seed_pid=seed_pid, repair_pid=repair_pid, verify_pid=verify_pid,
                     changed_templates=1, archive_sha256=archive_digest,

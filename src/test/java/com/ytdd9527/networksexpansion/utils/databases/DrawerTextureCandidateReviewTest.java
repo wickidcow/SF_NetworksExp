@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -118,16 +119,57 @@ class DrawerTextureCandidateReviewTest {
         assertFalse(f.presentationAccepted());
     }
 
+    @Test void numericProofMustNotWriteThroughAnAliasedClone() {
+        var f = new Fixture();
+        when(f.after.serializeAsBytes()).thenReturn(new byte[]{4, 5, 6});
+        when(f.after.clone()).thenReturn(f.before);
+        when(f.before.setItemMeta(f.newMeta)).thenReturn(true);
+        assertFalse(f.accepted());
+        verify(f.before, never()).setItemMeta(any());
+        when(f.after.clone()).thenReturn(f.after);
+        assertFalse(f.accepted());
+        verify(f.after, never()).setItemMeta(any());
+    }
+
+    @Test void numericProofRejectsLossyCopyEvenIfReversionWouldMatch() {
+        var f = new Fixture();
+        when(f.after.serializeAsBytes()).thenReturn(new byte[]{4, 5, 6});
+        assertFalse(f.accepted());
+    }
+
+    @Test void numericProofRejectsCandidateChangedDuringRestoration() {
+        var f = new Fixture();
+        f.detachedCopy();
+        when(f.after.serializeAsBytes()).thenReturn(new byte[]{4, 5, 6}).thenReturn(new byte[]{4, 5, 9});
+        assertFalse(f.accepted());
+    }
+
+    @Test void bothProofsRejectMissingCopiesAndChangedSourceBytes() {
+        var f = new Fixture();
+        f.detachedCopy();
+        when(f.after.clone()).thenReturn(null);
+        assertFalse(f.accepted());
+        assertFalse(f.presentationAccepted());
+        when(f.after.clone()).thenReturn(f.restored);
+        when(f.before.serializeAsBytes()).thenReturn(new byte[]{1, 2, 3}).thenReturn(new byte[]{1, 2, 9});
+        assertFalse(f.accepted());
+        f.detachedCopy();
+        when(f.before.serializeAsBytes()).thenReturn(new byte[]{1, 2, 3}).thenReturn(new byte[]{1, 2, 9});
+        assertFalse(f.presentationAccepted());
+    }
+
     @Test void checksFullRevertedBytesAndOriginalComponent() {
         var f = new Fixture();
+        f.detachedCopy();
         assertTrue(f.accepted());
         verify(f.newMeta).setCustomModelDataComponent(f.oldModel);
-        when(f.restored.serializeAsBytes()).thenReturn(new byte[]{1, 2, 4});
+        when(f.restored.serializeAsBytes()).thenReturn(new byte[]{4, 5, 6}).thenReturn(new byte[]{1, 2, 4});
         assertFalse(f.accepted());
     }
 
     @Test void absentComponentMustBeRestoredAsAbsent() {
         var f = new Fixture();
+        f.detachedCopy();
         when(f.oldMeta.hasCustomModelDataComponent()).thenReturn(false);
         when(f.oldModel.getFloats()).thenReturn(List.of());
         when(f.newModel.getFloats()).thenReturn(List.of(2200080F));
@@ -143,6 +185,7 @@ class DrawerTextureCandidateReviewTest {
 
     @Test void rejectsChangedAmountMaterialAndMetadataPublicationFailure() {
         var f = new Fixture();
+        f.detachedCopy();
         when(f.after.getAmount()).thenReturn(16);
         assertFalse(f.accepted());
         when(f.after.getAmount()).thenReturn(17);
