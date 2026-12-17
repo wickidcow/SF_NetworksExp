@@ -76,9 +76,15 @@ Back up the world and Slimefun data first. Pause transfers to this machine, clos
 3. Review the item ID, location, model change and stored count. To apply that one change, run the printed `networks doctor quantum confirm <token>` within 60 seconds. Any new preview or confirmation invalidates the preceding token.
 4. Check the machine and run the scan again. Confirmation verifies the live cache and menu slot. Check the saved result after a normal restart before rolling out more changes.
 
-Only an absent or zero model can become a single positive numeric model. The projected item must exactly match both its registered template and its recipe output. Differences in private data, names, lore, other model fields or material block the update. The command leaves the existing output stack alone, so items already withdrawn can still have the old model. A stock, output, template or owner change can invalidate the preview. Portable quantum stores and unloaded blocks are excluded.
+An absent or zero model can become a single positive numeric model. For existing positive models, the exact item ID, previous number and target must match the checksum-pinned Slimefun Legacy v84 alias table. Other cores and changed tables cannot authorize positive replacements. The projected item must exactly match both its registered template and its recipe output. Differences in private data, names, lore, other model fields or material block the update. The command leaves the existing output stack alone, so items already withdrawn can still have the old model. A stock, output, template or owner change can invalidate the preview. Portable quantum stores and unloaded blocks are excluded.
 
 If the server reports uncertain state, stop transfers and inspect the machine and logs. Preserve backups and avoid retrying until the cache, display and stock agree.
+
+### Preview a batch of loaded quantum stores
+
+Use the same backup and idle-machine precautions as for one store. At the local console run `networks doctor quantum bulk world` for a loaded world named `world`, or `networks doctor quantum bulk` for all loaded worlds. The preview inspects up to four caches per tick. Review every listed location, item ID, count and model change. If any proposal is unexpected, let the token expire.
+
+A preview retains at most 16 eligible machines and 4 MiB of item snapshots. Use the printed `networks doctor quantum confirm <token>` within 60 seconds. Confirmation rechecks one listed machine per tick. Changes to the cache, stock, output, template or ownership invalidate that entry. An uncertain write stops the batch. Earlier verified changes remain applied. Check the summary and scan again for remaining machines. Over-budget entries may need an individual preview.
 
 ### 🧰 Update old drawer items
 

@@ -50,7 +50,11 @@ public final class QuantumItemDoctor {
         pending = null;
     }
 
-    private record Entry(Location location, State state) { }
+    private record Entry(Location location, State state, String worldName) {
+        Entry(Location location, State state) {
+            this(location, state, location.getWorld().getName());
+        }
+    }
     private record Preview(UUID token, long created, List<Entry> entries, boolean bulk) { }
 
     private static void offer(CommandSender sender, List<Entry> entries, boolean bulk) {
@@ -65,7 +69,7 @@ public final class QuantumItemDoctor {
 
     private static String describe(Entry entry) {
         Location loc = entry.location;
-        return entry.state.id + " x" + entry.state.amount + " at " + loc.getWorld().getName()
+        return entry.state.id + " x" + entry.state.amount + " at " + entry.worldName
             + " " + loc.getBlockX() + " " + loc.getBlockY() + " " + loc.getBlockZ() + " | model " + entry.state.change;
     }
 
@@ -146,6 +150,7 @@ public final class QuantumItemDoctor {
         private final Iterator<Map.Entry<Location, QuantumCache>> cursor;
         private final List<Entry> selected = new ArrayList<>();
         private int processed;
+        private int deferred;
         private int skipped;
         private int updated;
         private long retained;
@@ -174,7 +179,7 @@ public final class QuantumItemDoctor {
                 Networks.getInstance().getLogger().log(java.util.logging.Level.SEVERE,
                     "Quantum batch stopped after " + updated + " verified updates", failure);
                 sender.sendMessage("Quantum batch stopped. Verified updates: " + updated
-                    + ". Check logs and storage before retrying.");
+                    + ". Stop transfers and check logs and storage before retrying.");
             }
         }
 
@@ -185,7 +190,7 @@ public final class QuantumItemDoctor {
                     boolean more = cursor.hasNext();
                     reset();
                     sender.sendMessage("Quantum bulk preview: " + selected.size() + " eligible, " + skipped
-                        + " skipped." + (more ? " Batch full. Preview again for remaining caches." : ""));
+                        + " skipped, " + deferred + " over byte budget." + (more ? " Batch full. Preview again for remaining caches." : ""));
                     for (Entry entry : selected) sender.sendMessage(describe(entry));
                     if (!selected.isEmpty()) offer(sender, selected, true);
                     return;
@@ -203,7 +208,7 @@ public final class QuantumItemDoctor {
                         State state = inspect(loc, cache);
                         long size = state.payloadBytes();
                         if (size > MAX_BYTES - retained) {
-                            skipped++;
+                            deferred++;
                             continue;
                         }
                         selected.add(new Entry(loc, state));
@@ -220,7 +225,7 @@ public final class QuantumItemDoctor {
             State state = entry.state;
             try {
                 synchronized (state.cache) {
-                    require("Cache changed.", getCaches().get(entry.location) == state.cache);
+                    require("Cache changed.", entry.location.isWorldLoaded() && getCaches().get(entry.location) == state.cache);
                     State current = inspect(entry.location, state.cache);
                     require("Storage changed.", current.matches(state));
                     publish(entry.location, current);
@@ -334,7 +339,7 @@ public final class QuantumItemDoctor {
         ItemStack nextDisplay = renderDisplay(candidate, cache);
         byte[] replacement = nextDisplay.serializeAsBytes();
         require("The menu cannot restore the exact item.", Arrays.equals(after, decodeDisplay(detached(replacement), cache.supportsCustomMaxAmount()).serializeAsBytes()));
-        State s = new State(cache, data, menu, id, (prior == null ? "absent" : prior.floats().getFirst().toString()) + " -> "
+        State s = new State(cache, data, menu, id, (prior == null ? "absent" : Integer.toString(prior.floats().getFirst().intValue())) + " -> "
             + target.floats().getFirst().intValue(), cache.getAmountLong(), cache.getLimitLong(),
             cache.isVoidExcess(), before, after, display, replacement, bytes(menu.getItemInSlot(OUTPUT_SLOT)));
         require("Storage changed or busy. Close viewers and check the display.", owned(loc, s) && Arrays.equals(before, bytes(cache.getItemStack()))
