@@ -266,6 +266,34 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
         }
     }
 
+    // Doctor requires live owner state. The transport compatibility fallback can
+    // infer a template from a buffer and must never be used for this inspection.
+    Map<?, ?> doctorCaches(SlimefunItem unit) throws ReflectiveOperationException {
+        if (!ie2Plugin.isEnabled() || unit.getAddon().getJavaPlugin() != ie2Plugin || unit.isDisabled()) {
+            throw new IllegalStateException("IE2 storage owner unavailable");
+        }
+        Method reader = accessorsFor(unit).getCaches();
+        if (reader == null || !(invoke(reader, unit) instanceof Map<?, ?> caches)) {
+            throw new ReflectiveOperationException("IE2 cache catalog unavailable");
+        }
+        return caches;
+    }
+
+    IE2StorageInspection.Sample doctorTemplate(Object cache) throws ReflectiveOperationException {
+        CacheAccessors api = getCacheAccessors(cache.getClass());
+        if (api.getItemStack() == null || api.getAmount() == null || api.getLimit() == null
+            || !(invoke(api.getAmount(), cache) instanceof Integer amount)
+            || !(invoke(api.getLimit(), cache) instanceof Integer limit)
+            || limit <= 0 || amount < 0 || amount > limit) {
+            throw new ReflectiveOperationException("IE2 cache balance unavailable");
+        }
+        if (amount == 0) return null;
+        if (!(invoke(api.getItemStack(), cache) instanceof ItemStack item) || !isUsable(item)) {
+            throw new ReflectiveOperationException("IE2 template unavailable");
+        }
+        return new IE2StorageInspection.Sample(IE2StorageInspection.Source.CACHE, amount, item.serializeAsBytes());
+    }
+
     private @NotNull StorageSnapshot getSnapshot(
         @NotNull Location location,
         @NotNull SlimefunItem storageUnit

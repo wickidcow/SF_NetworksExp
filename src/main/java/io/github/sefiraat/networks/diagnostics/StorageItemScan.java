@@ -2,6 +2,8 @@ package io.github.sefiraat.networks.diagnostics;
 
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
 import io.github.sefiraat.networks.Networks;
+import io.github.sefiraat.networks.integrations.infinityexpansion2.IE2StorageInspection;
+import io.github.sefiraat.networks.integrations.infinityexpansion2.InfinityExpansion2Integration;
 import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
 import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
@@ -9,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -36,8 +39,17 @@ public final class StorageItemScan extends BukkitRunnable {
     private final Counts quantum = new Counts("Quantum caches");
     private final Counts drawers = new Counts("Drawer templates");
 
+    private final Counts ie2Templates = new Counts("IE2 stored templates");
+    private final Counts ie2Buffers = new Counts("IE2 physical buffers");
+    private final IE2StorageInspection ie2;
+    private int held;
+    private int ie2Failures;
+
     private StorageItemScan(CommandSender sender) {
         this.sender = sender;
+        var manager = Networks.getSupportedPluginManager();
+        var adapter = manager == null ? null : manager.getInfinityExpansion2Integration();
+        ie2 = adapter == null ? null : new IE2StorageInspection(adapter);
     }
 
     public static void start(CommandSender sender) {
@@ -49,7 +61,7 @@ public final class StorageItemScan extends BukkitRunnable {
         var scan = new StorageItemScan(sender);
         scan.runTaskTimer(Networks.getInstance(), 1L, 1L);
         active = scan;
-        sender.sendMessage("Networks storage scan started (read-only, loaded quantum caches and drawer catalog).");
+        sender.sendMessage("Networks storage scan started (read-only, loaded quantum caches, drawer catalog and available IE2 storage).");
     }
 
     static void reset() {
@@ -71,11 +83,21 @@ public final class StorageItemScan extends BukkitRunnable {
                     } catch (RuntimeException | LinkageError failure) {
                         drawers.failed++;
                     }
+                } else if (ie2 != null && ie2.hasNext()) {
+                    inspectIE2();
                 } else {
                     reset();
                     quantum.send(sender);
                     if (available()) drawers.send(sender);
                     else sender.sendMessage("Drawer catalog unavailable or retired. Drawer coverage incomplete.");
+                    if (ie2 != null) {
+                        ie2Templates.send(sender);
+                        ie2Buffers.send(sender);
+                        sender.sendMessage("IE2 held or unassigned: " + held + " | inspection failures: " + ie2Failures + "."
+                            + (ie2Failures + ie2Templates.failed + ie2Buffers.failed > 0 ? " IE2 coverage incomplete." : ""));
+                    } else if (Bukkit.getPluginManager().isPluginEnabled(InfinityExpansion2Integration.PLUGIN_NAME)) {
+                        sender.sendMessage("IE2 adapter unavailable. IE2 coverage incomplete.");
+                    }
                     sender.sendMessage("Networks storage scan finished. No writes. Differences require review.");
                     return;
                 }
@@ -88,6 +110,38 @@ public final class StorageItemScan extends BukkitRunnable {
 
     private boolean available() {
         return source != null && Networks.getDataSource() == source && !DataSource.isDrawerStorageUnavailable();
+    }
+
+    private void inspectIE2() {
+        IE2StorageInspection.Observation observation;
+        try {
+            observation = ie2.step();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            if (++ie2Failures <= 6) {
+                Location location = ie2.currentLocation();
+                sender.sendMessage("IE2 inspection failed for tier " + ie2.tier()
+                    + (location == null ? "" : " at " + NetworksDoctor.format(location))
+                    + " (" + failure.getClass().getSimpleName() + ").");
+            }
+            return;
+        }
+        if (observation == null) return; // Advanced to the next storage tier.
+        if (observation.held()) {
+            held++;
+            if (held <= 6) sender.sendMessage("IE2 hold at " + NetworksDoctor.format(observation.location())
+                + ". Contents skipped. Check the owning addon before moving items.");
+        } else if (observation.samples().isEmpty()) {
+            ie2Templates.skipped++;
+        }
+        for (var sample : observation.samples()) {
+            var counts = sample.source() == IE2StorageInspection.Source.CACHE ? ie2Templates : ie2Buffers;
+            try {
+                counts.inspect(NetworksDoctor.format(observation.location()) + " " + sample.source().name().toLowerCase(Locale.ROOT)
+                    + " x" + sample.amount(), sample.bytes());
+            } catch (RuntimeException | LinkageError failure) {
+                counts.failed++;
+            }
+        }
     }
 
     private void inspectCache(Map.Entry<Location, QuantumCache> entry) {
@@ -143,7 +197,7 @@ public final class StorageItemScan extends BukkitRunnable {
     private static final class Counts {
         final String name;
         final List<String> samples = new ArrayList<>();
-        int matched, presentation, other, unknown, untagged, skipped, failed;
+        int matched, presentation, other, unknown, untagged, skipped, failed, aliases;
 
         Counts(String name) {
             this.name = name;
@@ -166,6 +220,15 @@ public final class StorageItemScan extends BukkitRunnable {
                 return;
             }
             var definition = SlimefunItem.getById(id);
+            // IE2 can register an old IE1 key and its current ID against the same
+            // definition. Report the live relationship without inferring item equivalence.
+            if (definition != null && !definition.isDisabled() && !id.equals(definition.getId())
+                && definition.getId().matches("[A-Z0-9_]{1,120}")
+                && SlimefunItem.getById(definition.getId()) == definition) {
+                aliases++;
+                sample(where, id, "live alias to " + definition.getId() + ", protected");
+                return;
+            }
             if (definition == null || definition.isDisabled() || !id.equals(definition.getId())) {
                 unknown++;
                 sample(where, id, "unavailable");
@@ -192,7 +255,7 @@ public final class StorageItemScan extends BukkitRunnable {
         void send(CommandSender sender) {
             sender.sendMessage(name + " | match " + matched + " | presentation " + presentation
                 + " | other " + other + " | unknown " + unknown + " | untagged " + untagged
-                + " | skipped " + skipped + " | failed " + failed);
+                + " | skipped " + skipped + " | failed " + failed + (aliases == 0 ? "" : " | protected aliases " + aliases));
             samples.forEach(sender::sendMessage);
         }
     }
