@@ -1,5 +1,6 @@
 package com.ytdd9527.networksexpansion.utils.databases;
 
+import java.sql.SQLException;
 import java.util.List;
 import org.bukkit.Color;
 import org.bukkit.Material;
@@ -7,17 +8,35 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.components.CustomModelDataComponent;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Tests the rejection logic, not native serialization or the Bukkit matcher. */
 class DrawerTextureCandidateReviewTest {
+    @Test void encodingMustNotMoveTheApprovedMetadataBaseline() throws Exception {
+        ItemStack candidate = mock(ItemStack.class);
+        byte[] nativeBytes = {1, 2};
+        when(candidate.serializeAsBytes()).thenReturn(nativeBytes);
+        try (var codec = mockStatic(DataSource.class)) {
+            codec.when(() -> DataSource.getBase64String(candidate)).thenReturn("unchanged");
+            assertEquals("unchanged", DrawerTextureCandidateReview.encodeCandidate(candidate));
+            codec.when(() -> DataSource.getBase64String(candidate)).thenAnswer(call -> {
+                nativeBytes[1] = 3;
+                return "changed";
+            });
+            assertThrows(SQLException.class, () -> DrawerTextureCandidateReview.encodeCandidate(candidate));
+        }
+    }
+
     private static final class Fixture {
         final ItemStack before = mock(ItemStack.class);
         final ItemStack after = mock(ItemStack.class);

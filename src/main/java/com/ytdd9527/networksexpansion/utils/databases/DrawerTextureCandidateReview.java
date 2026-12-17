@@ -74,7 +74,7 @@ final class DrawerTextureCandidateReview {
                     ItemStack after = DataSource.getItemStack(change.after());
                     if (!sameExceptFirstModel(before, after)) throw new SQLException("Non-model drawer change: " + id);
                     // Real historical serializer; native bytes must survive its roundtrip.
-                    ItemStack decoded = DataSource.getItemStack(DataSource.getBase64String(after));
+                    ItemStack decoded = DataSource.getItemStack(encodeCandidate(after));
                     if (!Arrays.equals(after.serializeAsBytes(), decoded.serializeAsBytes())) {
                         throw new SQLException("Drawer serializer loses candidate metadata: " + id);
                     }
@@ -206,7 +206,7 @@ final class DrawerTextureCandidateReview {
                             selection.observe(classification.disposition());
                             continue;
                         }
-                        String encoded = DataSource.getBase64String(approved);
+                        String encoded = encodeCandidate(approved);
                         if (!selection.offer(payload, encoded)) continue;
                         change = new DrawerTextureRowUpdate.Change(Integer.toString(row.getKey()), payload, encoded);
                         selected.put(row.getKey(), change);
@@ -227,7 +227,7 @@ final class DrawerTextureCandidateReview {
                     } else if (!sameExceptFirstModel(before, after)) {
                         throw new SQLException("Non-model drawer change: " + row.getKey());
                     }
-                    ItemStack decoded = DataSource.getItemStack(DataSource.getBase64String(after));
+                    ItemStack decoded = DataSource.getItemStack(encodeCandidate(after));
                     if (!Arrays.equals(after.serializeAsBytes(), decoded.serializeAsBytes())) {
                         throw new SQLException("Drawer serializer loses candidate metadata: " + row.getKey());
                     }
@@ -273,6 +273,16 @@ final class DrawerTextureCandidateReview {
                 throw failure;
             }
         }
+    }
+
+    static String encodeCandidate(ItemStack candidate) throws IOException, SQLException {
+        // A serializer may normalize its input. Never compare two already-normalized stacks.
+        byte[] approved = candidate.serializeAsBytes().clone();
+        String encoded = DataSource.getBase64String(candidate);
+        if (!Arrays.equals(approved, candidate.serializeAsBytes())) {
+            throw new SQLException("Drawer serializer modified the reviewed candidate");
+        }
+        return encoded;
     }
 
     static boolean sameExceptFirstModel(ItemStack before, ItemStack after) {
