@@ -17,6 +17,7 @@ import io.github.sefiraat.networks.compatibility.CompatibilityReport;
 import io.github.sefiraat.networks.diagnostics.NetworksDoctor;
 import io.github.sefiraat.networks.diagnostics.NetworksDoctorReport;
 import io.github.sefiraat.networks.diagnostics.StorageItemScan;
+import io.github.sefiraat.networks.slimefun.network.QuantumItemDoctor;
 import io.github.sefiraat.networks.network.NetworkRoot;
 import io.github.sefiraat.networks.network.stackcaches.BlueprintInstance;
 import io.github.sefiraat.networks.network.stackcaches.ItemRequest;
@@ -788,6 +789,10 @@ public class NetworksMain implements TabExecutor {
             return true;
         }
 
+        if (action.equals("quantum")) {
+            QuantumItemDoctor.run(sender, args);
+            return true;
+        }
         if (action.equals("items")) {
             StorageItemScan.start(sender);
             return true;
@@ -804,7 +809,7 @@ public class NetworksMain implements TabExecutor {
             }
             repair = true;
         } else {
-            sender.sendMessage(ChatColor.YELLOW + "Usage: /networks doctor [status|scan|items|repair confirm]");
+            sender.sendMessage(ChatColor.YELLOW + "Usage: /networks doctor [status|scan|items|quantum|repair confirm]");
             return true;
         }
 
@@ -915,7 +920,7 @@ public class NetworksMain implements TabExecutor {
             case 2 -> {
                 return switch (args[0].toLowerCase(Locale.ROOT)) {
                     // case "help", "updateitem" -> List.of();
-                    case "doctor" -> List.of("status", "scan", "items", "repair");
+                    case "doctor" -> List.of("status", "scan", "items", "quantum", "repair");
                     case "getstorageitem" -> List.of("<slot>");
                     case "fillquantum", "addstorageitem", "reducestorageitem", "setquantum" -> List.of("<amount>");
                     case "fixblueprint" -> List.of("<keyInMeta>");
