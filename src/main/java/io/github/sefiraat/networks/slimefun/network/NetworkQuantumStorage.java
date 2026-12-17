@@ -859,20 +859,11 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
     static ItemStack decodeDisplay(ItemStack itemStack, boolean supportsCustomMaxAmount) {
         final ItemStack clone = itemStack.clone();
         final ItemMeta itemMeta = clone.getItemMeta();
-        final List<String> originalLore = itemMeta.getLore();
-        final List<String> lore = originalLore == null ? new ArrayList<>() : new ArrayList<>(originalLore);
-        for (int i = 0; i < 3; i++) {
-            if (lore.isEmpty()) {
-                break;
-            }
-            lore.remove(lore.size() - 1);
-        }
-        if (supportsCustomMaxAmount) {
-            if (lore != null && !lore.isEmpty()) {
-                lore.remove(lore.size() - 1);
-            }
-        }
-        itemMeta.setLore(lore.isEmpty() ? null : lore);
+        // The display appends Adventure components. Legacy string conversion loses
+        // component formatting and events even when the stored item itself never changed.
+        List<Component> lore = itemMeta.lore();
+        int retained = lore == null ? 0 : Math.max(0, lore.size() - (supportsCustomMaxAmount ? 4 : 3));
+        itemMeta.lore(retained == 0 ? null : lore.subList(0, retained));
         clone.setItemMeta(itemMeta);
         return clone;
     }
