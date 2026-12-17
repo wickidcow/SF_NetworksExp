@@ -30,6 +30,12 @@ PAPER_PINS = {
     "26.3-273": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
     "26.4-64": "0836f9303b8a4e5b251c6029965f81447105d6123247a9e53ed9c212a47a6bea",
 }
+# Published IE2 2.0.24 and its exact Libby dependencies. Keep out of the Networks classpath.
+IE2_PINS = {
+    "SF_InfinityExpansion2.0.24.jar": "2f710d8c00eed6efa329d1e0e5ae9ee8622f936335acfdd4c04df05a7cb39840",
+    "kotlin-stdlib-2.3.21.jar": "6f64eac736db9434dd6925b4a518b9d1d17177652320c37916cf9ba3ce7d7d7a",
+    "kotlin-reflect-2.3.21.jar": "33e37d9dfa86c7a29ab34e975b5f4a1287b458878611051f3485652220c1a2cb",
+}
 MAP_SHA256 = "b7f8a5c3fc7ff2d1f377c84c4d7792301fbc0dde313dc28da0a93abcdf01972c"
 OWNER = "00000000-0000-0000-0000-000000000084"
 MAXIMUM = 2147483647
@@ -201,8 +207,12 @@ def maintenance_mode(config: Path, enabled: bool) -> None:
     config.write_text(updated, encoding="utf-8")
 
 
-def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
+def boot(root: Path, java: Path, stage: str, item_update: bool, ie2: bool) -> int:
     plugins = root / "plugins"
+    addon = plugins / "InfinityExpansion2.jar"
+    require(addon.is_file() == ie2, "Unexpected change in IE2 fixture mode")
+    if ie2:
+        require(sha(addon) == IE2_PINS["SF_InfinityExpansion2.0.24.jar"], "Changed IE2 release")
     proof = plugins / "native-drawer-doctor-result.txt"
     proof.unlink(missing_ok=True)
     (plugins / "native-drawer-doctor-phase.txt").write_text(stage + "\n")
@@ -210,6 +220,7 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
     with log_path.open("w", encoding="utf-8") as log:
         child = subprocess.Popen(
             [str(java), "-Dnetworks.native.drawer.doctor=disposable",
+             f"-Dnetworks.native.drawer.ie2={str(ie2).lower()}",
              f"-Dnetworks.native.drawer.itemUpdate={str(item_update).lower()}", "-Dterminal.jline=false",
              "-Dterminal.ansi=false", "-Xms256M", "-Xmx1800M", "-jar", "server.jar", "--nogui"],
             cwd=root, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
@@ -230,6 +241,23 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
             and "NATIVE_DRAWER_DOCTOR_FAIL" not in output, f"Native {stage} oracle differs")
     require(not re.search(r"\bERROR\b|SQLITE_CONSTRAINT|unclean database shutdown|Accessing poi chunk off-main",
                           output, re.IGNORECASE), f"Native {stage} contains runtime errors, including shutdown")
+    if ie2:
+        require(output.count("Verified IE2 registration: IE_ENDER_ESSENCE") == 1, "Missing real IE2 registration")
+        if stage in ("seed", "verify"):
+            require(output.count(f"Verified all six IE2 tiers and protected buffers in {stage}") == 1,
+                    "Missing IE2 storage conservation evidence")
+        if stage == "seed":
+            for line in ("Verified 106 historical model targets against IE2 registrations",
+                         "IE2 stored templates | match 0 | presentation 6 | other 0 | unknown 0 | untagged 0 | skipped 0 | failed 0",
+                         "IE2 physical buffers | match 0 | presentation 6 | other 5 | unknown 0 | untagged 0 | skipped 0 | failed 0 | protected aliases 1",
+                         "170,100,160 input x11 END_ESSENCE (live alias to IE_ENDER_ESSENCE, protected)",
+                         "170,100,160 output x64 IE_ENDER_ESSENCE (presentation differs)",
+                         "170,100,161 input x11 COPPER_WIRE (other metadata or material differs)",
+                         "170,100,165 cache x37 IE_ENDER_ESSENCE (presentation differs)"):
+                require(output.count(line) == 1, f"Missing IE2 scan result {line}")
+            require("IE2 coverage incomplete" not in output
+                    and output.count("IE2 held or unassigned: 0 | inspection failures: 0.") == 2,
+                    "IE2 inspection was incomplete")
     if item_update and stage == "seed":
         for line in ("Quantum caches | match 0 | presentation 1 | other 1 | unknown 0 | untagged 0 | skipped 0 | failed 0",
                      "Drawer templates | match 1 | presentation 1 | other 0 | unknown 0 | untagged 1 | skipped 0 | failed 0",
@@ -273,7 +301,12 @@ def main() -> None:
     parser.add_argument("--networks-sha256", required=True)
     parser.add_argument("--item-update", action="store_true",
                         help="Preview ordinary inventory coverage, then update private templates in maintenance mode")
+    parser.add_argument("--ie2-dir", type=Path, help="Use the pinned IE2 release and Kotlin JARs for --item-update")
     args = parser.parse_args()
+    if args.ie2_dir:
+        require(args.item_update, "--ie2-dir requires --item-update")
+        for filename, checksum in IE2_PINS.items():
+            require(sha(args.ie2_dir / filename) == checksum, f"Wrong integration artifact: {filename}")
     head = ITEM_UPDATE_CORE if args.item_update else CORE_HEAD
     built = ITEM_UPDATE_CORE if args.item_update else CORE_BUILT_COMMIT
     require(args.core_head == head, "Not the exact v84 integration source")
@@ -323,6 +356,16 @@ def main() -> None:
     (plugins / "bStats/config.yml").write_text("enabled: false\n")
     shutil.copyfile(args.core, plugins / "Slimefun.jar")
     shutil.copyfile(args.networks, plugins / "Networks.jar")
+    if args.ie2_dir:
+        for filename, checksum in IE2_PINS.items():
+            if filename.startswith("kotlin-"):
+                module = filename.removesuffix("-2.3.21.jar")
+                dest = root / "libraries/org/jetbrains/kotlin" / module / "2.3.21" / filename
+                dest.parent.mkdir(parents=True, exist_ok=True)
+            else:
+                dest = plugins / "InfinityExpansion2.jar"
+            shutil.copyfile(args.ie2_dir / filename, dest)
+            require(sha(dest) == checksum, f"Changed integration artifact: {filename}")
     shutil.copyfile(ROOT / "tests/runtime/fixtures/v84-drawer-legacy-alias.properties",
                     plugins / "native-drawer-doctor-legacy-alias.properties")
     with zipfile.ZipFile(plugins / "NativeDrawerDoctorProbe.jar", "w") as jar:
@@ -330,7 +373,8 @@ def main() -> None:
             jar.write(compiled, compiled.relative_to(classes))
         jar.writestr("plugin.yml", "name: NativeDrawerDoctorProbe\nversion: 1.0\n"
                      "main: networksprobe.NativeDrawerDoctorProbe\napi-version: '1.21'\n"
-                     "depend: [Slimefun, Networks]\n")
+                     + ("depend: [Slimefun, Networks, InfinityExpansion2]\n" if args.ie2_dir
+                        else "depend: [Slimefun, Networks]\n"))
     (root / "eula.txt").write_text("eula=true\n")
     (root / "server.properties").write_text(
         "online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nlevel-name=drawer-doctor-disposable\n"
@@ -345,18 +389,20 @@ def main() -> None:
                 "core_sha256": args.core_sha256, "networks_sha256": args.networks_sha256,
                 "paper_build": args.paper_build, "server_sha256": PAPER_PINS[args.paper_build],
                 "map_sha256": MAP_SHA256}
+    if args.ie2_dir:
+        evidence["ie2_artifacts"] = IE2_PINS
     manifest = root / "inputs.json"
     manifest.write_text(json.dumps(evidence, indent=2) + "\n")
 
     db = plugins / "Networks/CargoStorageUnits.db"
     config = plugins / "Networks/config.yml"
-    seed_pid = boot(root, java, "seed", args.item_update)
+    seed_pid = boot(root, java, "seed", args.item_update, args.ie2_dir is not None)
     ids = read_ids(plugins / "native-drawer-doctor-ids.properties")
     before = snapshot(db)
     require_seed(before, ids)
     (root / "seed-ledger.json").write_text(json.dumps(before, indent=2))
     maintenance_mode(config, True)
-    repair_pid = boot(root, java, "repair", args.item_update)
+    repair_pid = boot(root, java, "repair", args.item_update, args.ie2_dir is not None)
     after = snapshot(db)
     require_repair(before, after, ids["wire"])
     (root / "repaired-ledger.json").write_text(json.dumps(after, indent=2))
@@ -370,7 +416,7 @@ def main() -> None:
     (plugins / "native-drawer-doctor-wire-before.txt").write_bytes(before["templates"][ids["wire"]].encode())
     (plugins / "native-drawer-doctor-wire-after.txt").write_bytes(after["templates"][ids["wire"]].encode())
     maintenance_mode(config, False)
-    verify_pid = boot(root, java, "verify", args.item_update)
+    verify_pid = boot(root, java, "verify", args.item_update, args.ie2_dir is not None)
     require(len({seed_pid, repair_pid, verify_pid}) == 3, "Three separate server JVMs required")
     require(snapshot(db) == after, "Ordinary restart mutated the verified ledger")
     require(require_archive(db, before, after, ids["wire"], backend, args.item_update) == archive_digest,

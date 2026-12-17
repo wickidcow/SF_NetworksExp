@@ -2,7 +2,7 @@
 
 ## Scope
 
-The current release is `2.1.112-Legacy-1.0`. Slimefun Legacy is the primary and release-blocking target; United and Gugu remain required compatibility gates. 1.0 Legacy retains fail-soft Infinity Expansion 2 storage integration and adds transactional transfer diagnostics, database recovery journaling, startup backups, integrity checking, controller rebuild fault containment, atomic node registration, and chunk-unload root cleanup without changing item IDs, plugin identity, database paths, guide layout, or world format.
+The current release is `2.1.112-Legacy-1.0`. Slimefun Legacy is the primary release target. Gugu is the only external compatibility check. 1.0 Legacy retains fail-soft Infinity Expansion 2 storage integration and adds transactional transfer diagnostics, database recovery journaling, startup backups, integrity checking, controller rebuild fault containment, atomic node registration, and chunk-unload root cleanup without changing item IDs, plugin identity, database paths, guide layout, or world format.
 
 ## Preserved data contract
 
@@ -23,13 +23,7 @@ The Alpha 2 database migration remains intact: duplicate `(ContainerID, ItemID)`
 
 ## Release compatibility gate
 
-One source tree must compile and test against exact JARs built from:
-
-1. `wickidcow/Slimefun-Legacy` `master` — primary and release-blocking
-2. `Slimefun-United/Slimefun-United` `dev`
-3. `SlimefunGuguProject/Slimefun4` `master`
-
-The universal artifact is produced only after all three jobs succeed. It is compiled from the Legacy target and verified not to contain Slimefun core classes or optional-plugin API classes.
+GitHub Actions builds the pinned `wickidcow/Slimefun-Legacy` revision and checks compatibility with `SlimefunGuguProject/Slimefun4` on `master`. Both jobs must pass before packaging. The release build uses the tested Legacy core and verifies that the universal JAR excludes core and optional plugin API classes.
 
 Runtime detection uses multiple independent signals:
 

@@ -1,6 +1,7 @@
 package networksprobe;
 
 import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
+import io.github.sefiraat.networks.integrations.infinityexpansion2.IE2StorageInspection;
 import io.github.sefiraat.networks.integrations.infinityexpansion2.InfinityExpansion2Integration;
 import io.github.sefiraat.networks.network.NetworkRoot;
 import io.github.sefiraat.networks.utils.NetworkTransferUtils;
@@ -144,6 +145,15 @@ public final class PairedIE2StorageProbe extends JavaPlugin {
             "Rejected source must remain unchanged");
         require(total(menu) == TOTAL, "Rejection must not alter the stored item count");
         require(cacheAmount() > 0, "Restart must test a nonempty cache, not only its output buffer");
+        var owner = cache();
+        require(Boolean.TRUE.equals(owner.getClass().getMethod("beginInputReceipt").invoke(owner)),
+            "Could not open IE2 receipt");
+        try {
+            verifyDoctorHold();
+        } finally {
+            owner.getClass().getMethod("finishInputReceipt").invoke(owner);
+        }
+        require(total(menu) == TOTAL, "Inspection during a receipt changed the balance");
         require(NetworkTransferUtils.getHeldWithdrawalSourceCount() == 0, "Ordinary transfers must not quarantine");
         Files.writeString(file("storage-id.txt"), unit.getId());
         menu.markDirty();
@@ -238,6 +248,7 @@ public final class PairedIE2StorageProbe extends JavaPlugin {
         try {
             caches.put(key, orphan);
             menu.replaceExistingItem(input, sample(1));
+            verifyDoctorHold();
             require(menu.getPreset().getSlotsAccessedByItemTransport(
                 menu, ItemTransportFlow.INSERT, sample(1)).length == 0,
                 "Unassigned storage must not advertise insertable slots");
@@ -264,6 +275,19 @@ public final class PairedIE2StorageProbe extends JavaPlugin {
             caches.put(key, healthy);
             menu.replaceExistingItem(input, originalInput);
         }
+    }
+
+    private void verifyDoctorHold() throws Exception {
+        var scan = new IE2StorageInspection(adapter);
+        int held = 0;
+        while (scan.hasNext()) {
+            var observation = scan.step();
+            if (observation == null) continue;
+            require(location().equals(observation.location()) && observation.held() && observation.samples().isEmpty(),
+                "Doctor exposed a held cache or a physical buffer");
+            held++;
+        }
+        require(held == 1, "Doctor did not identify the held unit");
     }
 
     private NetworkRoot root() { return topology.resolve(); }

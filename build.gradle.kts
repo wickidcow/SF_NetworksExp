@@ -82,7 +82,11 @@ configurations.testImplementation {
 val mockitoAgent = configurations.create("mockitoAgent")
 
 repositories {
-    mavenCentral()
+    mavenCentral {
+        // Paper publishes this module to its own repository. A Central 429
+        // otherwise stops Gradle before it can even try the Paper repository.
+        content { excludeModule("io.papermc.paper", "paper-api") }
+    }
     maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://jitpack.io")
     // Maintained JEG is consumed from its canonical GitHub release asset rather than

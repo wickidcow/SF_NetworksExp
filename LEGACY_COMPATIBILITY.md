@@ -10,7 +10,7 @@ The exact accepted commits, public artifact hashes, native evidence and remainin
 
 **GuGu Slimefun Legacy** is the primary runtime and development target. The published 1.0.60/2.0.15 addon release-native acceptance used `wickidcow/Slimefun-Legacy` source `1cb32d6e95b305998065b8ef6b936a56f679187d`. That historical source and the build pins below remain unchanged.
 
-The existing auxiliary United and Gugu exact-core build gates remain enabled and passed. They preserve the established universal build contract; this release does not undertake new maintenance of abandoned United support. A universal release is not uploaded unless every existing required gate succeeds.
+Gugu is the only external core tested by GitHub Actions. The pinned Legacy build supplies the exact core JAR for release packaging and native checks. Both jobs must pass. Runtime detection still recognizes historical fork metadata.
 
 ## Coordinated core 4.1.76 candidate
 
@@ -36,12 +36,11 @@ Core publication remains held for explicit maintainer approval of the concrete v
 
 No intentional item-ID, guide, placed-block, or database-file migration is included.
 
-## Three-core build contract
+## Current build contract
 
-GitHub Actions builds exact core JARs from:
+GitHub Actions builds and tests Networks against two core JARs.
 
 - `wickidcow/Slimefun-Legacy` pinned at `1cb32d6e95b305998065b8ef6b936a56f679187d`, using Java 25 for the core build
-- `Slimefun-United/Slimefun-United` `dev`
 - `SlimefunGuguProject/Slimefun4` `master`
 
 Networks itself is compiled to Java 21 bytecode against each JAR. The build uses the Paper `1.21.11-R0.1-SNAPSHOT` API baseline and injects the exact core through `-PslimefunCoreJar=/path/to/Slimefun.jar`.

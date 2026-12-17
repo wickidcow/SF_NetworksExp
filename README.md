@@ -39,10 +39,10 @@ the same item from that Quantum Storage instead of draining the Cell inventory i
 
 ## 🛡️ Slimefun Legacy maintenance
 
-Current stability work includes:
+Slimefun Legacy is the primary release target. [Gugu Slimefun](https://github.com/SlimefunGuguProject/Slimefun4) is the only external core tested by GitHub Actions. Packaging uses the verified Legacy core after both builds pass.
 
-- Slimefun Legacy as the primary/release-blocking target;
-- compatibility checks against other Slimefun API-family implementations where useful;
+### Stability and storage safeguards
+
 - preservation of hundreds of existing item IDs, recipes, namespaces, and placed blocks;
 - transfer rollback and post-deposit compensation diagnostics;
 - transactional drawer amount snapshots;
@@ -63,6 +63,9 @@ Run `/networks doctor items` from the console or with `networks.commands.doctor`
 
 - **Quantum caches** cover loaded, nonempty caches. Samples show the world, coordinates, quantity and Slimefun ID. Empty, unloaded or retired cache entries count as skipped. The scan never loads chunks or opens portable quantum items.
 - **Drawer templates** cover the in-memory catalog, including templates shared by placed and portable drawers. A template number identifies one catalog entry, which can have multiple owners or no remaining stock. It is not a container balance. An unavailable catalog means coverage is incomplete.
+- **IE2 stored templates** cover loaded InfinityExpansion2 Storage Units in tiers 1 through 6. **IE2 physical buffers** show the input and output slots separately. Each sample lists the block, source and quantity. For example, 37 cached and 64 in output represent 101 items of the same type. The input may contain a different item. The summary counts templates and stacks. It never adds buffer counts to the cache balance.
+- **IE2 holds** skip the entire unit, including both buffers, if IE2 reports a transfer in progress, an unresolved balance or missing safety checks. Wait for transfers to finish and scan again. If the hold persists, inspect the owning addon before moving items. Missing tiers, changed cache catalogs and unreadable storage can leave coverage incomplete. Doctor never loads offline chunks or writes to IE2 storage.
+- **Protected aliases** show the saved ID and the current ID when both resolve to the same live definition. For example, IE2 can register `END_ESSENCE` as an alias for `IE_ENDER_ESSENCE`. The ID alone cannot establish that two items have equivalent metadata. The scan never substitutes the current item for an alias.
 - **Presentation** means only name, lore or custom model data differs from the registered item after comparing at the stored stack size. **Other** includes private metadata, material changes and customized items. **Unknown** means the ID is invalid or unavailable. **Untagged** includes vanilla items. Failures need separate investigation.
 
 Up to six differences per group are shown. This is a rolling read-only check of live caches, so transfers may change the results during a scan. It never authorizes replacement or changes quantities. Leave custom or owner-bound items intact. Quantum model repairs require a separate console preview and confirmation. For eligible drawer updates, use the backed-up maintenance procedure below.

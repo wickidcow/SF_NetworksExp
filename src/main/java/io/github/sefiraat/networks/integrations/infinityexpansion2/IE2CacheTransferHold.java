@@ -61,6 +61,11 @@ public final class IE2CacheTransferHold {
      * exposed modern guard is not enough to establish a safe transaction.
      */
     public static boolean isBlocked(Object cache) throws ReflectiveOperationException {
+        return isBlocked(cache, false);
+    }
+
+    // A new diagnostic must not infer safety from an unknown owner's missing guard API.
+    static boolean isBlocked(Object cache, boolean requireGuards) throws ReflectiveOperationException {
         if (cache == null) {
             throw new ReflectiveOperationException("IE2 storage cache unavailable");
         }
@@ -71,7 +76,7 @@ public final class IE2CacheTransferHold {
             throw new ReflectiveOperationException("IE2 guard discovery failed", failure);
         }
         if (methods.transfer().isEmpty() && methods.unassigned().isEmpty()) {
-            return false; // Pre-receipt IE2 version, no guard API at all.
+            return requireGuards; // Keep pre-receipt transfer compatibility separate from Doctor.
         }
         if (methods.transfer().isEmpty() || methods.unassigned().isEmpty()) {
             return true; // Cannot verify the FULL modern IE2 safety contract.

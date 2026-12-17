@@ -39,11 +39,12 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
     @Override public JavaPlugin getJavaPlugin() { return this; }
     @Override public String getBugTrackerURL() { return null; }
 
-    // Disposable registration for a real v84 alias, without requiring an IE installation.
+    private static final boolean REAL_IE2 = Boolean.getBoolean("networks.native.drawer.ie2");
     private static final String LEGACY = "IE_ENDER_ESSENCE";
     private static final float FROM = 2305060F;
     private static final float TO = 2302034F;
     private int bulkPhase;
+    private int ie2Phase;
     private Location bulkLocation(int index) { return machine().clone().add(0, 0, index); }
 
     private static final boolean ITEM_UPDATE = Boolean.getBoolean("networks.native.drawer.itemUpdate");
@@ -93,7 +94,14 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
             return;
         }
         try {
-            if (ITEM_UPDATE) {
+            if (REAL_IE2) {
+                var owner = Bukkit.getPluginManager().getPlugin("InfinityExpansion2");
+                var definition = SlimefunItem.getById(LEGACY);
+                require(ITEM_UPDATE && owner != null && owner.isEnabled() && definition != null
+                    && definition.getAddon().getJavaPlugin() == owner && !definition.isDisabled(),
+                    "Missing live IE2 item");
+                getLogger().info("Verified IE2 registration: " + LEGACY);
+            } else if (ITEM_UPDATE) {
                 require(SlimefunItem.getById(LEGACY) == null, "Disposable alias must not replace an addon");
                 var group = new ItemGroup(new NamespacedKey(this, "probe"), new ItemStack(Material.DIAMOND));
                 var stack = new SlimefunItemStack(LEGACY, Material.ENDER_PEARL, "Probe essence");
@@ -186,6 +194,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
         }
         if (StorageCacheUtils.getMenu(placed()) == null) return false;
         if (!seeded) {
+            if (REAL_IE2) verifyIE2Models();
             ItemStack old = registered(WIRE, WIRE_MODEL);
             var meta = old.getItemMeta();
             var model = meta.getCustomModelDataComponent();
@@ -318,9 +327,114 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
             }
             if (bulkPhase++ < 5) return false;
             verifyBulk(true);
+            if (REAL_IE2 && !exerciseIE2(false)) return false;
         }
         require(!Networks.getDataSource().isQuarantined(), "Seed SQL quarantined");
         return true;
+    }
+
+    private void verifyIE2Models() throws Exception {
+        var aliases = new Properties();
+        try (var in = SlimefunItem.class.getResourceAsStream("/item-model-refresh-aliases.properties")) {
+            aliases.load(in);
+        }
+        var owner = Bukkit.getPluginManager().getPlugin("InfinityExpansion2");
+        var mismatches = new java.util.TreeSet<String>();
+        for (String id : aliases.stringPropertyNames()) {
+            var definition = SlimefunItem.getById(id);
+            var target = Float.valueOf(aliases.getProperty(id).split(",")[1]);
+            if (definition == null || definition.isDisabled() || !id.equals(definition.getId())
+                || definition.getAddon().getJavaPlugin() != owner
+                || !definition.getItem().getItemMeta().getCustomModelDataComponent().getFloats().equals(List.of(target))) {
+                mismatches.add(id);
+            }
+        }
+        require(aliases.size() == 106 && mismatches.isEmpty(), "Unexpected live IE2 model mappings " + mismatches);
+        getLogger().info("Verified 106 historical model targets against IE2 registrations");
+    }
+
+    // Let the real owner assign and persist its own template and quantities.
+    private boolean exerciseIE2(boolean restart) throws Exception {
+        for (int tier = 1; tier <= 6; tier++) {
+            var loc = placed().clone().add(10, 0, tier - 1);
+            var unit = SlimefunItem.getById("IE_STORAGE_UNIT_" + tier);
+            require(unit != null, "IE2 tier unavailable " + tier);
+            if (!restart && ie2Phase == 0) {
+                require(StorageCacheUtils.getBlock(loc) == null && loc.getBlock().getType().isAir(),
+                    "IE2 fixture would replace existing data");
+                loc.getBlock().setType(unit.getItem().getType());
+                var controller = Slimefun.getDatabaseManager().getBlockDataController();
+                var data = controller.createBlock(loc, unit.getId());
+                if (!data.isDataLoaded()) controller.loadBlockData(data);
+            } else if (StorageCacheUtils.getMenu(loc) == null
+                || ((java.util.Map<?, ?>) unit.getClass().getMethod("getCaches").invoke(unit)).isEmpty()) {
+                return false; // Wait for all tiers before seeding any of them.
+            }
+        }
+        if (!restart && ie2Phase == 0) {
+            ie2Phase++;
+            return false;
+        }
+        for (int tier = 1; tier <= 6; tier++) {
+            checkIE2Unit(tier, !restart && ie2Phase == 1);
+        }
+        if (!restart && ie2Phase++ == 1) {
+            require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "networks doctor items"),
+                "Missing IE2 storage scan");
+            return false;
+        }
+        if (!restart && ie2Phase < 7) return false;
+        getLogger().info("Verified all six IE2 tiers and protected buffers in " + phase);
+        return true;
+    }
+
+    private void checkIE2Unit(int tier, boolean fill) throws Exception {
+        var loc = placed().clone().add(10, 0, tier - 1);
+        var unit = SlimefunItem.getById("IE_STORAGE_UNIT_" + tier);
+        var adapter = Networks.getSupportedPluginManager().getInfinityExpansion2Integration();
+        require(adapter != null && adapter.isStorageUnit(unit), "Missing live IE2 adapter");
+        var menu = StorageCacheUtils.getMenu(loc);
+        var caches = (java.util.Map<?, ?>) unit.getClass().getMethod("getCaches").invoke(unit);
+        require(caches.size() == 1 && !menu.hasViewer(), "Expected one unattended IE2 storage unit");
+        var cache = caches.values().iterator().next();
+        int input = adapter.getInputSlots(unit)[0];
+        int output = adapter.getOutputSlots(unit)[0];
+        ItemStack historical = bulkTemplate(1, false);
+        byte[] protectedBytes = Files.readAllBytes(file("protected.bin"));
+        if (tier == 1) {
+            require(SlimefunItem.getById("END_ESSENCE") == SlimefunItem.getById(LEGACY),
+                "IE2 did not install the historical ID");
+            var alias = historical.asQuantity(11);
+            alias.editMeta(meta -> {
+                var pdc = meta.getPersistentDataContainer();
+                pdc.set(NamespacedKey.fromString("slimefun:slimefun_item"), PersistentDataType.STRING, "END_ESSENCE");
+                pdc.set(new NamespacedKey(this, "private_owner"), PersistentDataType.STRING, OWNER.toString());
+            });
+            protectedBytes = alias.serializeAsBytes();
+        }
+        if (fill) {
+            var tick = unit.getClass().getDeclaredMethod("tick", org.bukkit.block.Block.class);
+            tick.setAccessible(true);
+            for (int count : new int[] {64, 37}) {
+                menu.replaceExistingItem(input, historical.asQuantity(count));
+                tick.invoke(unit, loc.getBlock());
+            }
+            menu.replaceExistingItem(input, ItemStack.deserializeBytes(protectedBytes));
+            menu.markDirty();
+        }
+        var template = (ItemStack) cache.getClass().getMethod("getItemStack").invoke(cache);
+        require(Integer.valueOf(37).equals(cache.getClass().getMethod("getAmount").invoke(cache))
+            && "37".equals(StorageCacheUtils.getBlock(loc).getData("stored_amount")),
+            "IE2 stored balance changed");
+        require(template != null && Arrays.equals(historical.serializeAsBytes(), template.serializeAsBytes()),
+            "IE2 stored identity changed");
+        require(Arrays.equals(historical.asQuantity(64).serializeAsBytes(), menu.getItemInSlot(output).serializeAsBytes())
+            && Arrays.equals(protectedBytes, menu.getItemInSlot(input).serializeAsBytes()),
+            "IE2 physical buffers changed");
+        var view = adapter.getBarrel(loc, unit, false);
+        require(view != null && view.getAmount() == 101
+            && Arrays.equals(historical.serializeAsBytes(), view.getItemStack().serializeAsBytes()),
+            "Network view must include the 37 cached and 64 output items only");
     }
 
     private ItemStack bulkTemplate(int index, boolean updated) {
@@ -492,6 +606,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
                     || StorageCacheUtils.getMenu(bulkLocation(i)) == null) return false;
             }
             verifyBulk(true);
+            if (REAL_IE2 && !exerciseIE2(true)) return false;
             getLogger().info("Verified quantum model and stock after restart");
         }
         require(first.getStoredItemsMap().get(id("wire")).getAmount() == BIG, "Maximum balance changed");

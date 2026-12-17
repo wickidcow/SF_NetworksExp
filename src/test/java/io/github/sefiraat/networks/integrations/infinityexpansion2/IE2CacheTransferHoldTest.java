@@ -35,6 +35,20 @@ class IE2CacheTransferHoldTest {
     }
 
     @Test
+    void doctorRequiresBothGuardsAndReadsTheirCurrentValues() throws Exception {
+        assertTrue(IE2CacheTransferHold.isBlocked(new LegacyCache(), true));
+        assertTrue(IE2CacheTransferHold.isBlocked(new PartialCache(), true));
+        var cache = new ModernCache();
+        assertFalse(IE2CacheTransferHold.isBlocked(cache, true));
+        cache.transactionHeld = true;
+        assertTrue(IE2CacheTransferHold.isBlocked(cache, true));
+        cache.transactionHeld = false;
+        cache.unassigned = true;
+        assertTrue(IE2CacheTransferHold.isBlocked(cache, true));
+        assertThrows(ReflectiveOperationException.class, () -> IE2CacheTransferHold.isBlocked(new BrokenCache(), true));
+    }
+
+    @Test
     void modernCacheChecksEveryLiveCall() throws Exception {
         var cache = new ModernCache();
         assertFalse(IE2CacheTransferHold.isBlocked(cache));
