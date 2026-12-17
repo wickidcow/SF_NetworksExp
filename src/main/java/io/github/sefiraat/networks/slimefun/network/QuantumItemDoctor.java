@@ -7,7 +7,13 @@ import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
 import io.github.sefiraat.networks.utils.StackUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import org.bukkit.World;
+import org.bukkit.scheduler.BukkitRunnable;
 import java.util.UUID;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Bukkit;
@@ -28,22 +34,48 @@ import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage
 import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.renderDisplay;
 import static io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_MODEL_DATA;
 
-/** A console preview authorizes one exact, loaded cache for at most one minute. */
+/** A console preview authorizes an exact list of loaded caches for at most one minute. */
 public final class QuantumItemDoctor {
     private static final NamespacedKey ID = NamespacedKey.fromString("slimefun:slimefun_item");
     private static Preview pending;
+    private static Batch active;
+    private static final int MAX_BATCH = 16;
+    private static final long MAX_BYTES = 4L * 1024 * 1024;
 
     private QuantumItemDoctor() { }
 
     public static void reset() {
+        if (active != null) active.cancel();
+        active = null;
         pending = null;
     }
 
-    private record Preview(UUID token, long created, Location location, State state) { }
+    private record Entry(Location location, State state) { }
+    private record Preview(UUID token, long created, List<Entry> entries, boolean bulk) { }
+
+    private static void offer(CommandSender sender, List<Entry> entries, boolean bulk) {
+        UUID token = UUID.randomUUID();
+        Bukkit.getScheduler().runTaskLater(Networks.getInstance(), () -> {
+            if (pending != null && pending.token.equals(token)) pending = null;
+        }, 1200L);
+        pending = new Preview(token, System.nanoTime(), List.copyOf(entries), bulk);
+        sender.sendMessage("Back up first. Confirm within 60 seconds:");
+        sender.sendMessage("networks doctor quantum confirm " + token);
+    }
+
+    private static String describe(Entry entry) {
+        Location loc = entry.location;
+        return entry.state.id + " x" + entry.state.amount + " at " + loc.getWorld().getName()
+            + " " + loc.getBlockX() + " " + loc.getBlockY() + " " + loc.getBlockZ() + " | model " + entry.state.change;
+    }
 
     public static void run(CommandSender sender, String[] args) {
         if (sender != Bukkit.getConsoleSender() || !Bukkit.isPrimaryThread()) {
             sender.sendMessage("Quantum updates require the local server console.");
+            return;
+        }
+        if (active != null) {
+            sender.sendMessage("Wait for the current quantum batch to finish.");
             return;
         }
         Preview previous = pending;
@@ -57,14 +89,23 @@ public final class QuantumItemDoctor {
                     sender.sendMessage("Quantum preview missing, expired or already used. Preview again.");
                     return;
                 }
-                location = previous.location;
+                if (previous.bulk) {
+                    new Batch(sender, null, previous).start();
+                    return;
+                }
+                location = previous.entries.getFirst().location;
+            } else if ((args.length == 3 || args.length == 4) && args[2].equalsIgnoreCase("bulk")) {
+                World world = args.length == 4 ? Bukkit.getWorld(args[3]) : null;
+                require("World is not loaded.", args.length == 3 || world != null);
+                new Batch(sender, world, null).start();
+                return;
             } else if (args.length == 6) {
                 var world = Bukkit.getWorld(args[2]);
                 if (world == null) throw new IllegalArgumentException();
                 location = new Location(world, Integer.parseInt(args[3]), Integer.parseInt(args[4]),
                     Integer.parseInt(args[5]));
             } else {
-                sender.sendMessage("Usage: networks doctor quantum <world> <x> <y> <z>");
+                sender.sendMessage("Usage: networks doctor quantum <world> <x> <y> <z> or networks doctor quantum bulk [world]");
                 return;
             }
 
@@ -73,7 +114,7 @@ public final class QuantumItemDoctor {
             synchronized (cache) {
                 State current = inspect(location, cache);
                 if (confirm) {
-                    if (!current.matches(previous.state)) {
+                    if (!current.matches(previous.entries.getFirst().state)) {
                         sender.sendMessage("Quantum storage changed. Preview again.");
                         return;
                     }
@@ -81,15 +122,9 @@ public final class QuantumItemDoctor {
                     sender.sendMessage("Quantum model updated and read back: " + current.id + " x" + current.amount
                         + ". Verify again after a normal restart.");
                 } else {
-                    UUID token = UUID.randomUUID();
-                    Bukkit.getScheduler().runTaskLater(Networks.getInstance(), () -> {
-                        if (pending != null && pending.token.equals(token)) pending = null;
-                    }, 1200L);
-                    pending = new Preview(token, System.nanoTime(), location, current);
-                    sender.sendMessage("Quantum preview (no writes): " + current.id + " x" + current.amount
-                        + " at " + String.join(" ", Arrays.copyOfRange(args, 2, 6))
-                        + " | model " + current.change + ". Back up first. Confirm within 60 seconds:");
-                    sender.sendMessage("networks doctor quantum confirm " + token);
+                    Entry entry = new Entry(location, current);
+                    sender.sendMessage("Quantum preview (no writes): " + describe(entry));
+                    offer(sender, List.of(entry), false);
                 }
             }
         } catch (Refused failure) {
@@ -103,9 +138,115 @@ public final class QuantumItemDoctor {
         }
     }
 
+    /** Read a rolling catalog for preview. Confirmation consumes only the frozen entries. */
+    private static final class Batch extends BukkitRunnable {
+        private final CommandSender sender;
+        private final World world;
+        private final Preview approved;
+        private final Iterator<Map.Entry<Location, QuantumCache>> cursor;
+        private final List<Entry> selected = new ArrayList<>();
+        private int processed;
+        private int skipped;
+        private int updated;
+        private long retained;
+
+        Batch(CommandSender sender, World world, Preview approved) {
+            this.sender = sender;
+            this.world = world;
+            this.approved = approved;
+            cursor = approved == null ? getCaches().entrySet().iterator() : null;
+        }
+
+        void start() {
+            runTaskTimer(Networks.getInstance(), 1L, 1L);
+            active = this;
+            sender.sendMessage(approved == null ? "Quantum bulk preview started. No writes."
+                : "Confirming " + approved.entries.size() + " quantum updates individually.");
+        }
+
+        @Override
+        public void run() {
+            try {
+                if (approved == null) scan();
+                else applyOne();
+            } catch (RuntimeException | LinkageError failure) {
+                reset();
+                Networks.getInstance().getLogger().log(java.util.logging.Level.SEVERE,
+                    "Quantum batch stopped after " + updated + " verified updates", failure);
+                sender.sendMessage("Quantum batch stopped. Verified updates: " + updated
+                    + ". Check logs and storage before retrying.");
+            }
+        }
+
+        private void scan() {
+            long start = System.nanoTime();
+            for (int i = 0; i < 4 && (i == 0 || System.nanoTime() - start < 2_000_000L); i++) {
+                if (!cursor.hasNext() || selected.size() == MAX_BATCH) {
+                    boolean more = cursor.hasNext();
+                    reset();
+                    sender.sendMessage("Quantum bulk preview: " + selected.size() + " eligible, " + skipped
+                        + " skipped." + (more ? " Batch full. Preview again for remaining caches." : ""));
+                    for (Entry entry : selected) sender.sendMessage(describe(entry));
+                    if (!selected.isEmpty()) offer(sender, selected, true);
+                    return;
+                }
+                var item = cursor.next();
+                Location loc = item.getKey().clone();
+                if (!loc.isWorldLoaded() || (world != null && loc.getWorld() != world)) continue;
+                QuantumCache cache = item.getValue();
+                try {
+                    synchronized (cache) {
+                        if (getCaches().get(loc) != cache || cache.getAmountLong() <= 0) {
+                            skipped++;
+                            continue;
+                        }
+                        State state = inspect(loc, cache);
+                        long size = state.payloadBytes();
+                        if (size > MAX_BYTES - retained) {
+                            skipped++;
+                            continue;
+                        }
+                        selected.add(new Entry(loc, state));
+                        retained += size;
+                    }
+                } catch (Refused failure) {
+                    skipped++;
+                }
+            }
+        }
+
+        private void applyOne() {
+            Entry entry = approved.entries.get(processed++);
+            State state = entry.state;
+            try {
+                synchronized (state.cache) {
+                    require("Cache changed.", getCaches().get(entry.location) == state.cache);
+                    State current = inspect(entry.location, state.cache);
+                    require("Storage changed.", current.matches(state));
+                    publish(entry.location, current);
+                    updated++;
+                }
+                sender.sendMessage("Quantum updated: " + describe(entry));
+            } catch (Refused failure) {
+                skipped++;
+                sender.sendMessage("Quantum skipped: " + describe(entry) + " | " + failure.getMessage());
+            }
+            if (processed == approved.entries.size()) {
+                reset();
+                sender.sendMessage("Quantum bulk complete: " + updated + " verified, " + skipped
+                    + " skipped. Verify again after a normal restart.");
+            }
+        }
+    }
+
     private record State(QuantumCache cache, SlimefunBlockData data, BlockMenu menu, String id, String change,
                          long amount, long limit, boolean voiding, byte[] before, byte[] after,
                          byte[] display, byte[] replacement, byte[] output) {
+        long payloadBytes() {
+            return (long) before.length + after.length + display.length + replacement.length
+                + (output == null ? 0 : output.length);
+        }
+
         boolean matches(State other) {
             return cache == other.cache && data == other.data && menu == other.menu && id.equals(other.id)
                 && amount == other.amount && limit == other.limit && voiding == other.voiding
@@ -180,9 +321,10 @@ public final class QuantumItemDoctor {
         var target = fresh.getData(CUSTOM_MODEL_DATA);
         require("Target model is not a single positive integer.", target != null && target.colors().isEmpty() && target.flags().isEmpty() && target.strings().isEmpty()
             && target.floats().size() == 1 && validTarget(target.floats().getFirst()));
-        require("Only missing or zero models are eligible.", prior == null ? !old.isDataOverridden(CUSTOM_MODEL_DATA)
+        require("Model is not an approved same-ID source.", prior == null ? !old.isDataOverridden(CUSTOM_MODEL_DATA)
             : prior.colors().isEmpty() && prior.flags().isEmpty() && prior.strings().isEmpty()
-                && prior.floats().equals(java.util.List.of(0F)));
+                && prior.floats().size() == 1 && (Float.compare(prior.floats().getFirst(), 0F) == 0
+                    || QuantumModelAliases.allows(id, prior.floats().getFirst(), target.floats().getFirst())));
         ItemStack candidate = detached(before);
         candidate.copyDataFrom(fresh, key -> key.equals(CUSTOM_MODEL_DATA));
         byte[] after = candidate.serializeAsBytes();
@@ -192,7 +334,7 @@ public final class QuantumItemDoctor {
         ItemStack nextDisplay = renderDisplay(candidate, cache);
         byte[] replacement = nextDisplay.serializeAsBytes();
         require("The menu cannot restore the exact item.", Arrays.equals(after, decodeDisplay(detached(replacement), cache.supportsCustomMaxAmount()).serializeAsBytes()));
-        State s = new State(cache, data, menu, id, (prior == null ? "absent" : "0") + " -> "
+        State s = new State(cache, data, menu, id, (prior == null ? "absent" : prior.floats().getFirst().toString()) + " -> "
             + target.floats().getFirst().intValue(), cache.getAmountLong(), cache.getLimitLong(),
             cache.isVoidExcess(), before, after, display, replacement, bytes(menu.getItemInSlot(OUTPUT_SLOT)));
         require("Storage changed or busy. Close viewers and check the display.", owned(loc, s) && Arrays.equals(before, bytes(cache.getItemStack()))
