@@ -207,8 +207,12 @@ def maintenance_mode(config: Path, enabled: bool) -> None:
     config.write_text(updated, encoding="utf-8")
 
 
-def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
+def boot(root: Path, java: Path, stage: str, item_update: bool, ie2: bool) -> int:
     plugins = root / "plugins"
+    addon = plugins / "InfinityExpansion2.jar"
+    require(addon.is_file() == ie2, "Unexpected change in IE2 fixture mode")
+    if ie2:
+        require(sha(addon) == IE2_PINS["SF_InfinityExpansion2.0.24.jar"], "Changed IE2 release")
     proof = plugins / "native-drawer-doctor-result.txt"
     proof.unlink(missing_ok=True)
     (plugins / "native-drawer-doctor-phase.txt").write_text(stage + "\n")
@@ -216,7 +220,7 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
     with log_path.open("w", encoding="utf-8") as log:
         child = subprocess.Popen(
             [str(java), "-Dnetworks.native.drawer.doctor=disposable",
-             f"-Dnetworks.native.drawer.ie2={str((plugins / 'InfinityExpansion2.jar').is_file()).lower()}",
+             f"-Dnetworks.native.drawer.ie2={str(ie2).lower()}",
              f"-Dnetworks.native.drawer.itemUpdate={str(item_update).lower()}", "-Dterminal.jline=false",
              "-Dterminal.ansi=false", "-Xms256M", "-Xmx1800M", "-jar", "server.jar", "--nogui"],
             cwd=root, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
@@ -237,8 +241,23 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
             and "NATIVE_DRAWER_DOCTOR_FAIL" not in output, f"Native {stage} oracle differs")
     require(not re.search(r"\bERROR\b|SQLITE_CONSTRAINT|unclean database shutdown|Accessing poi chunk off-main",
                           output, re.IGNORECASE), f"Native {stage} contains runtime errors, including shutdown")
-    if (plugins / "InfinityExpansion2.jar").is_file():
+    if ie2:
         require(output.count("Verified IE2 registration: IE_ENDER_ESSENCE") == 1, "Missing real IE2 registration")
+        if stage in ("seed", "verify"):
+            require(output.count(f"Verified all six IE2 tiers and protected buffers in {stage}") == 1,
+                    "Missing IE2 storage conservation evidence")
+        if stage == "seed":
+            for line in ("Verified 106 historical model targets against IE2 registrations",
+                         "IE2 stored templates | match 0 | presentation 6 | other 0 | unknown 0 | untagged 0 | skipped 0 | failed 0",
+                         "IE2 physical buffers | match 0 | presentation 6 | other 5 | unknown 0 | untagged 0 | skipped 0 | failed 0 | protected aliases 1",
+                         "170,100,160 input x11 END_ESSENCE (live alias to IE_ENDER_ESSENCE, protected)",
+                         "170,100,160 output x64 IE_ENDER_ESSENCE (presentation differs)",
+                         "170,100,161 input x11 COPPER_WIRE (other metadata or material differs)",
+                         "170,100,165 cache x37 IE_ENDER_ESSENCE (presentation differs)"):
+                require(output.count(line) == 1, f"Missing IE2 scan result {line}")
+            require("IE2 coverage incomplete" not in output
+                    and output.count("IE2 held or unassigned: 0 | inspection failures: 0.") == 2,
+                    "IE2 inspection was incomplete")
     if item_update and stage == "seed":
         for line in ("Quantum caches | match 0 | presentation 1 | other 1 | unknown 0 | untagged 0 | skipped 0 | failed 0",
                      "Drawer templates | match 1 | presentation 1 | other 0 | unknown 0 | untagged 1 | skipped 0 | failed 0",
@@ -377,13 +396,13 @@ def main() -> None:
 
     db = plugins / "Networks/CargoStorageUnits.db"
     config = plugins / "Networks/config.yml"
-    seed_pid = boot(root, java, "seed", args.item_update)
+    seed_pid = boot(root, java, "seed", args.item_update, args.ie2_dir is not None)
     ids = read_ids(plugins / "native-drawer-doctor-ids.properties")
     before = snapshot(db)
     require_seed(before, ids)
     (root / "seed-ledger.json").write_text(json.dumps(before, indent=2))
     maintenance_mode(config, True)
-    repair_pid = boot(root, java, "repair", args.item_update)
+    repair_pid = boot(root, java, "repair", args.item_update, args.ie2_dir is not None)
     after = snapshot(db)
     require_repair(before, after, ids["wire"])
     (root / "repaired-ledger.json").write_text(json.dumps(after, indent=2))
@@ -397,7 +416,7 @@ def main() -> None:
     (plugins / "native-drawer-doctor-wire-before.txt").write_bytes(before["templates"][ids["wire"]].encode())
     (plugins / "native-drawer-doctor-wire-after.txt").write_bytes(after["templates"][ids["wire"]].encode())
     maintenance_mode(config, False)
-    verify_pid = boot(root, java, "verify", args.item_update)
+    verify_pid = boot(root, java, "verify", args.item_update, args.ie2_dir is not None)
     require(len({seed_pid, repair_pid, verify_pid}) == 3, "Three separate server JVMs required")
     require(snapshot(db) == after, "Ordinary restart mutated the verified ledger")
     require(require_archive(db, before, after, ids["wire"], backend, args.item_update) == archive_digest,

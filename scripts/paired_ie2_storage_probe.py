@@ -52,6 +52,8 @@ def phase(java: str, server: Path, work: Path, name: str) -> int:
     if process.returncode != 0 or not report.startswith(f"PASS: {name} "):
         print("\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-100:]))
         raise SystemExit(f"Paired storage {name} failed; no success is inferred from startup")
+    if "No key layers in MapLike" in log_path.read_text(encoding="utf-8", errors="replace"):
+        raise SystemExit("Server rejected the disposable flat world generator settings")
     return process.pid
 
 
@@ -105,7 +107,10 @@ def main() -> None:
     (work / "eula.txt").write_text("eula=true\n", encoding="utf-8")
     (work / "server.properties").write_text(
         "online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nlevel-name=fixture\n"
-        "level-type=minecraft:flat\ngenerate-structures=false\nview-distance=2\nsimulation-distance=2\n",
+        "level-type=minecraft:flat\ngenerate-structures=false\nview-distance=2\nsimulation-distance=2\n"
+        'generator-settings={"layers":[{"block":"minecraft:bedrock","height":1},'
+        '{"block":"minecraft:stone","height":2},{"block":"minecraft:grass_block","height":1}],'
+        '"biome":"minecraft:plains"}\nspawn-protection=0\npause-when-empty-seconds=-1\n',
         encoding="utf-8",
     )
     manifest = {**revisions, "core_sha256": digest(core), "networks_sha256": digest(networks),
