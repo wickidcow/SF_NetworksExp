@@ -7,6 +7,8 @@ import com.ytdd9527.networksexpansion.implementation.machines.unit.NetworksDrawe
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
 import com.ytdd9527.networksexpansion.utils.databases.DataStorage;
 import io.github.sefiraat.networks.Networks;
+import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
+import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.nio.file.Files;
@@ -50,6 +52,9 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private boolean seeded;
     private boolean started;
     private boolean inventoryUpdateStarted;
+    private QuantumCache quantum;
+    private QuantumCache privateQuantum;
+    private byte[] drawerBefore;
     private byte[] chestBefore;
     private boolean requested;
     private boolean legacyCodecChecked;
@@ -212,7 +217,28 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
                 || DataStorage.getPendingAmountChangeCount() != 0) return false;
         if (ITEM_UPDATE) {
             var doctor = Slimefun.getItemDoctorService().getResourcePackDoctor();
+            // Synthetic cache entries exercise the real read-only command without placing a machine.
+            var caches = NetworkQuantumStorage.getCaches();
+            var a = placed().clone().add(0, 2, 0);
+            var b = placed().clone().add(0, 3, 0);
+            long stock = (long) BIG + SECOND;
+            if (quantum == null) {
+                quantum = new QuantumCache(chestItem(0), stock, stock, false, true);
+                privateQuantum = new QuantumCache(chestItem(1), 11, 64, false, false);
+                require(caches.putIfAbsent(a, quantum) == null && caches.putIfAbsent(b, privateQuantum) == null,
+                    "Unexpected cache in disposable fixture");
+                drawerBefore = Networks.getDataSource().doctorTemplateBytes(id("wire"));
+                require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "networks doctor items"),
+                    "Storage scan unavailable");
+                return false;
+            }
             if (!started) {
+                require(caches.remove(a, quantum) && caches.remove(b, privateQuantum), "Cache identity changed");
+                require(quantum.getAmountLong() == stock && privateQuantum.getAmountLong() == 11
+                    && Arrays.equals(quantum.getItemStack().serializeAsBytes(), chestBefore)
+                    && Arrays.equals(privateQuantum.getItemStack().serializeAsBytes(), Files.readAllBytes(file("protected.bin")))
+                    && Arrays.equals(drawerBefore, Networks.getDataSource().doctorTemplateBytes(id("wire"))),
+                    "Storage preview changed bytes or quantities");
                 require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "sf doctor update scan"),
                     "Preview command unavailable");
                 started = true;

@@ -47,6 +47,7 @@ public final class NetworksDoctor {
 
     public static void resetRuntimeState() {
         automaticNodeCursor = 0;
+        StorageItemScan.reset();
     }
 
     public static @NotNull NetworksDoctorReport run(boolean repair) {
@@ -450,7 +451,7 @@ public final class NetworksDoctor {
             + ", ItemRequest reuses=" + LineOperationUtil.getPushRequestReuseCount());
     }
 
-    private static boolean isLoaded(@NotNull Location location) {
+    static boolean isLoaded(@NotNull Location location) {
         World world = location.getWorld();
         return world != null && world.isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4);
     }
@@ -461,7 +462,7 @@ public final class NetworksDoctor {
         }
     }
 
-    private static @NotNull String format(@NotNull Location location) {
+    static @NotNull String format(@NotNull Location location) {
         String world = location.getWorld() == null ? "unknown" : location.getWorld().getName();
         return world + ':' + location.getBlockX() + ',' + location.getBlockY() + ',' + location.getBlockZ();
     }

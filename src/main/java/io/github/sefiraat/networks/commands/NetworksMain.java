@@ -16,6 +16,7 @@ import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.compatibility.CompatibilityReport;
 import io.github.sefiraat.networks.diagnostics.NetworksDoctor;
 import io.github.sefiraat.networks.diagnostics.NetworksDoctorReport;
+import io.github.sefiraat.networks.diagnostics.StorageItemScan;
 import io.github.sefiraat.networks.network.NetworkRoot;
 import io.github.sefiraat.networks.network.stackcaches.BlueprintInstance;
 import io.github.sefiraat.networks.network.stackcaches.ItemRequest;
@@ -782,8 +783,13 @@ public class NetworksMain implements TabExecutor {
                 sender.sendMessage(ChatColor.GRAY + "Runtime: " + ChatColor.YELLOW + "Minecraft "
                     + compatibility.getMinecraftVersion() + ", Java " + compatibility.getJavaFeature());
             }
-            sender.sendMessage(ChatColor.GRAY + "Use " + ChatColor.YELLOW + "/networks doctor scan"
+            sender.sendMessage(ChatColor.GRAY + "Use " + ChatColor.YELLOW + "/networks doctor scan, /networks doctor items"
                 + ChatColor.GRAY + " or " + ChatColor.YELLOW + "/networks doctor repair confirm");
+            return true;
+        }
+
+        if (action.equals("items")) {
+            StorageItemScan.start(sender);
             return true;
         }
 
@@ -798,7 +804,7 @@ public class NetworksMain implements TabExecutor {
             }
             repair = true;
         } else {
-            sender.sendMessage(ChatColor.YELLOW + "Usage: /networks doctor [status|scan|repair confirm]");
+            sender.sendMessage(ChatColor.YELLOW + "Usage: /networks doctor [status|scan|items|repair confirm]");
             return true;
         }
 
@@ -812,6 +818,7 @@ public class NetworksMain implements TabExecutor {
         for (String detail : report.getDetails()) {
             sender.sendMessage(ChatColor.DARK_GRAY + " - " + ChatColor.GRAY + detail);
         }
+        if (!repair) StorageItemScan.start(sender);
         return true;
     }
 

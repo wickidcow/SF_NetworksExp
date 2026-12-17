@@ -517,6 +517,18 @@ public final class DataSource implements AutoCloseable {
         return drawerRuntimeReady;
     }
 
+    /** Weakly consistent, read-only catalog cursor. Never expose the live templates or a removable iterator. */
+    public java.util.Iterator<Integer> doctorTemplateIds() {
+        return java.util.Collections.unmodifiableSet(itemMap.keySet()).iterator();
+    }
+
+    public byte[] doctorTemplateBytes(int id) {
+        if (!Bukkit.isPrimaryThread() || Networks.getDataSource() != this || isDrawerStorageUnavailable()) {
+            throw new IllegalStateException("Drawer catalog unavailable");
+        }
+        return itemMap.get(id).serializeAsBytes();
+    }
+
     /** Retire gameplay first; the existing worker still owns all already-submitted writes. */
     public void retireDrawerGameplayAdmission() {
         drawerRuntimeReady = false;

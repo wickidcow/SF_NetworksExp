@@ -231,6 +231,11 @@ def boot(root: Path, java: Path, stage: str, item_update: bool) -> int:
     require(not re.search(r"\bERROR\b|SQLITE_CONSTRAINT|unclean database shutdown|Accessing poi chunk off-main",
                           output, re.IGNORECASE), f"Native {stage} contains runtime errors, including shutdown")
     if item_update and stage == "seed":
+        for line in ("Quantum caches | match 0 | presentation 1 | other 1 | unknown 0 | untagged 0 | skipped 0 | failed 0",
+                     "Drawer templates | match 1 | presentation 1 | other 0 | unknown 0 | untagged 1 | skipped 0 | failed 0",
+                     "x2147483666 COPPER_WIRE (presentation differs)", "x11 COPPER_WIRE (other metadata or material differs)",
+                     "Networks storage scan finished. No writes."):
+            require(line in output, f"Storage preview missing {line}")
         for phase, updated in (("preview", 0), ("repair", 1)):
             require(re.search(rf"Item update {phase} [|] scanned 2 [|] candidates 1 [|] updated {updated} "
                               r"[|] protected 1 [|] failures 0", output),
