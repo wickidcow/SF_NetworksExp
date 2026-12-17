@@ -915,7 +915,7 @@ public class NetworksMain implements TabExecutor {
             case 2 -> {
                 return switch (args[0].toLowerCase(Locale.ROOT)) {
                     // case "help", "updateitem" -> List.of();
-                    case "doctor" -> List.of("status", "scan", "repair");
+                    case "doctor" -> List.of("status", "scan", "items", "repair");
                     case "getstorageitem" -> List.of("<slot>");
                     case "fillquantum", "addstorageitem", "reducestorageitem", "setquantum" -> List.of("<amount>");
                     case "fixblueprint" -> List.of("<keyInMeta>");

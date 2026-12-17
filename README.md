@@ -57,6 +57,16 @@ Back up the complete server before replacing an established Networks build. Test
 
 Do **not** use `/reload` when changing Slimefun or Networks JARs.
 
+### Inspect storage items while the server is running
+
+Run `/networks doctor items` from the console or with `networks.commands.doctor` or `networks.admin`. The manual `/networks doctor scan` also starts this check after its integrity report. Wait for the storage summary. The separate Slimefun inventory scan does not include these private templates.
+
+- **Quantum caches** cover loaded, nonempty caches. Samples show the world, coordinates, quantity and Slimefun ID. Empty, unloaded or retired cache entries count as skipped. The scan never loads chunks or opens portable quantum items.
+- **Drawer templates** cover the in-memory catalog, including templates shared by placed and portable drawers. A template number identifies one catalog entry, which can have multiple owners or no remaining stock. It is not a container balance. An unavailable catalog means coverage is incomplete.
+- **Presentation** means only name, lore or custom model data differs from the registered item after comparing at the stored stack size. **Other** includes private metadata, material changes and customized items. **Unknown** means the ID is invalid or unavailable. **Untagged** includes vanilla items. Failures need separate investigation.
+
+Up to six differences per group are shown. This is a rolling read-only check of live caches, so transfers may change the results during a scan. It never authorizes replacement or changes quantities. Leave custom or owner-bound items intact. Quantum templates are inspection-only. For eligible drawer updates, use the backed-up maintenance procedure below.
+
 ### 🧰 Update old drawer items
 
 Use this separate pass for **private drawer templates** in an existing `plugins/Networks/CargoStorageUnits.db`. It requires paired Slimefun Legacy and Networks builds with item-update support. Ordinary `sf doctor update auto` skips this database.
