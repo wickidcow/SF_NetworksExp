@@ -65,7 +65,20 @@ Run `/networks doctor items` from the console or with `networks.commands.doctor`
 - **Drawer templates** cover the in-memory catalog, including templates shared by placed and portable drawers. A template number identifies one catalog entry, which can have multiple owners or no remaining stock. It is not a container balance. An unavailable catalog means coverage is incomplete.
 - **Presentation** means only name, lore or custom model data differs from the registered item after comparing at the stored stack size. **Other** includes private metadata, material changes and customized items. **Unknown** means the ID is invalid or unavailable. **Untagged** includes vanilla items. Failures need separate investigation.
 
-Up to six differences per group are shown. This is a rolling read-only check of live caches, so transfers may change the results during a scan. It never authorizes replacement or changes quantities. Leave custom or owner-bound items intact. Quantum templates are inspection-only. For eligible drawer updates, use the backed-up maintenance procedure below.
+Up to six differences per group are shown. This is a rolling read-only check of live caches, so transfers may change the results during a scan. It never authorizes replacement or changes quantities. Leave custom or owner-bound items intact. Quantum model repairs require a separate console preview and confirmation. For eligible drawer updates, use the backed-up maintenance procedure below.
+
+### Update one loaded quantum storage model
+
+Back up the world and Slimefun data first. Pause transfers to this machine, close its menu and clear its input. The server can stay online. Use the **local server console**.
+
+1. Run `networks doctor items` and find a quantum cache with a presentation difference.
+2. Run `networks doctor quantum <world> <x> <y> <z>` using its block coordinates. For example, `networks doctor quantum world 167 100 160`. Use a loaded world with a single-word name. If the display is stale, open and close the machine after transfers stop and preview again.
+3. Review the item ID, location, model change and stored count. To apply that one change, run the printed `networks doctor quantum confirm <token>` within 60 seconds. Any new preview or confirmation invalidates the preceding token.
+4. Check the machine and run the scan again. Confirmation verifies the live cache and menu slot. Check the saved result after a normal restart before rolling out more changes.
+
+Only an absent or zero model can become a single positive numeric model. The projected item must exactly match both its registered template and its recipe output. Differences in private data, names, lore, other model fields or material block the update. The command leaves the existing output stack alone, so items already withdrawn can still have the old model. A stock, output, template or owner change can invalidate the preview. Portable quantum stores and unloaded blocks are excluded.
+
+If the server reports uncertain state, stop transfers and inspect the machine and logs. Preserve backups and avoid retrying until the cache, display and stock agree.
 
 ### 🧰 Update old drawer items
 

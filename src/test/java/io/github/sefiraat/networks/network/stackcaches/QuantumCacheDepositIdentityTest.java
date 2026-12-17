@@ -52,6 +52,22 @@ class QuantumCacheDepositIdentityTest {
     }
 
     @Test
+    void templateReassignmentRefreshesBothMetadataViewsWithoutTouchingTheLedger() {
+        long stock = (long) Integer.MAX_VALUE + 19;
+        var old = namedDiamond(1, "old");
+        var fresh = namedDiamond(1, "new");
+        var current = new QuantumCache(old, stock, stock + 10, true, true);
+        assertEquals(old.getItemMeta(), current.getItemMeta());
+        current.setItemStack(fresh);
+        assertEquals(fresh.getItemMeta(), current.getStoredItemMeta());
+        assertEquals(fresh.getItemMeta(), current.getItemMeta());
+        assertEquals(stock, current.getAmountLong());
+        assertEquals(stock + 10, current.getLimitLong());
+        assertTrue(current.isVoidExcess());
+        assertTrue(current.supportsCustomMaxAmount());
+    }
+
+    @Test
     void matchingDepositAcceptsOnlyTheOfferedItemsAndKeepsMetadata() {
         ItemStack incoming = namedDiamond(12, "same");
         assertEquals(0, cache.increaseMatchingAmount(incoming));

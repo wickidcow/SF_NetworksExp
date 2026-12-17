@@ -18,7 +18,7 @@ import java.util.List;
 public class QuantumCache extends ItemStackCache {
 
     @Nullable
-    private final ItemMeta storedItemMeta;
+    private ItemMeta storedItemMeta;
     private final boolean supportsCustomMaxAmount;
 
     private volatile long limit;
@@ -185,11 +185,13 @@ public class QuantumCache extends ItemStackCache {
 
     @Override
     public synchronized void setItemStack(@Nullable ItemStack itemStack) {
+        ItemMeta meta = itemStack == null ? null : itemStack.getItemMeta();
         super.setItemStack(itemStack);
+        storedItemMeta = meta;
     }
 
     @Nullable
-    public ItemMeta getStoredItemMeta() {
+    public synchronized ItemMeta getStoredItemMeta() {
         return this.storedItemMeta;
     }
 

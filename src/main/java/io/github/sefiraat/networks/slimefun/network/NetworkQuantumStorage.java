@@ -250,7 +250,10 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
     }
 
     public static void updateDisplayItem(@NotNull BlockMenu menu, @NotNull QuantumCache cache) {
-        final ItemStack cachedItem = cache.getItemStack();
+        menu.replaceExistingItem(ITEM_SLOT, renderDisplay(cache.getItemStack(), cache));
+    }
+
+    static ItemStack renderDisplay(ItemStack cachedItem, QuantumCache cache) {
         final boolean hasStoredItem = cachedItem != null && !cachedItem.getType().isAir();
         final ItemStack displayItem = hasStoredItem
             ? cachedItem.clone()
@@ -258,8 +261,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
 
         final ItemMeta itemMeta = displayItem.getItemMeta();
         if (itemMeta == null) {
-            menu.replaceExistingItem(ITEM_SLOT, Icon.QUANTUM_STORAGE_NO_ITEM);
-            return;
+            return Icon.QUANTUM_STORAGE_NO_ITEM;
         }
 
         // Quantum Storage status must remain visible even when the stored item originally hid its tooltip.
@@ -296,7 +298,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
         itemMeta.lore(lore);
         displayItem.setItemMeta(itemMeta);
         displayItem.setAmount(1);
-        menu.replaceExistingItem(ITEM_SLOT, displayItem);
+        return displayItem;
     }
 
     /**
@@ -845,32 +847,25 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
             menu.addItem(ITEM_SLOT, ItemStackUtil.getCleanItem(Icon.QUANTUM_STORAGE_NO_ITEM));
             return new QuantumCache(null, 0, maxAmount, false, this.supportsCustomMaxAmount);
         } else {
-            final ItemStack clone = itemStack.clone();
-            final ItemMeta itemMeta = clone.getItemMeta();
-            final List<String> originalLore = itemMeta.getLore();
-            final List<String> lore = originalLore == null ? new ArrayList<>() : new ArrayList<>(originalLore);
-            for (int i = 0; i < 3; i++) {
-                if (lore.isEmpty()) {
-                    break;
-                }
-                lore.remove(lore.size() - 1);
-            }
-
-            if (supportsCustomMaxAmount) {
-                if (lore != null && !lore.isEmpty()) {
-                    lore.remove(lore.size() - 1);
-                }
-            }
-
-            itemMeta.setLore(lore.isEmpty() ? null : lore);
-            clone.setItemMeta(itemMeta);
-
+            final ItemStack clone = decodeDisplay(itemStack, supportsCustomMaxAmount);
             final QuantumCache cache =
                 new QuantumCache(clone, amount, maxAmount, voidExcess, this.supportsCustomMaxAmount);
 
             updateDisplayItem(menu, cache);
             return cache;
         }
+    }
+
+    static ItemStack decodeDisplay(ItemStack itemStack, boolean supportsCustomMaxAmount) {
+        final ItemStack clone = itemStack.clone();
+        final ItemMeta itemMeta = clone.getItemMeta();
+        // The display appends Adventure components. Legacy string conversion loses
+        // component formatting and events even when the stored item itself never changed.
+        List<Component> lore = itemMeta.lore();
+        int retained = lore == null ? 0 : Math.max(0, lore.size() - (supportsCustomMaxAmount ? 4 : 3));
+        itemMeta.lore(retained == 0 ? null : lore.subList(0, retained));
+        clone.setItemMeta(itemMeta);
+        return clone;
     }
 
     private boolean isDisplayItem(@NotNull ItemStack itemStack) {

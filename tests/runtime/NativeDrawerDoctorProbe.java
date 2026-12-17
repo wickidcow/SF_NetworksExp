@@ -49,6 +49,10 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private static final int PLAIN = 13;
     private final Properties ids = new Properties();
     private boolean created;
+    private boolean machineCreated;
+    private static final long STOCK = (long) BIG + SECOND;
+    private static final String MACHINE = "NTW_QUANTUM_STORAGE_11";
+    private Location machine() { return placed().clone().add(7, 0, 0); }
     private boolean seeded;
     private boolean started;
     private boolean inventoryUpdateStarted;
@@ -254,9 +258,95 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
                 return false;
             }
             verifyChest();
+            if (!machineCreated) {
+                var location = machine();
+                require(StorageCacheUtils.getBlock(location) == null && location.getBlock().getType().isAir(),
+                    "Quantum probe would replace existing data");
+                location.getBlock().setType(SlimefunItem.getById(MACHINE).getItem().getType());
+                var controller = Slimefun.getDatabaseManager().getBlockDataController();
+                var data = controller.createBlock(location, MACHINE);
+                if (!data.isDataLoaded()) controller.loadBlockData(data);
+                machineCreated = true;
+                return false;
+            }
+            if (!exerciseQuantum()) return false;
         }
         require(!Networks.getDataSource().isQuarantined(), "Seed SQL quarantined");
         return true;
+    }
+
+    private static String token() throws Exception {
+        var type = Class.forName("io.github.sefiraat.networks.slimefun.network.QuantumItemDoctor");
+        var field = type.getDeclaredField("pending");
+        field.setAccessible(true);
+        var preview = field.get(null);
+        if (preview == null) return null;
+        var method = preview.getClass().getDeclaredMethod("token");
+        method.setAccessible(true);
+        return method.invoke(preview).toString();
+    }
+
+    private static void console(String args) {
+        require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "networks doctor quantum " + args),
+            "Quantum command unavailable");
+    }
+
+    private boolean exerciseQuantum() throws Exception {
+        var loc = machine();
+        var menu = StorageCacheUtils.getMenu(loc);
+        var cache = NetworkQuantumStorage.getCaches().get(loc);
+        if (menu == null || cache == null) return false;
+        String args = loc.getWorld().getName() + " " + loc.getBlockX() + " " + loc.getBlockY() + " " + loc.getBlockZ();
+        synchronized (cache) {
+            menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.DIAMOND, 64));
+            NetworkQuantumStorage.setItem(menu, chestItem(1), STOCK);
+            byte[] protectedBytes = cache.getItemStack().serializeAsBytes();
+            console(args);
+            require(token() == null && Arrays.equals(protectedBytes, cache.getItemStack().serializeAsBytes()),
+                "Private template was admitted");
+            cache.setItemStack(ItemStack.deserializeBytes(chestBefore).asQuantity(1));
+            NetworkQuantumStorage.updateDisplayItem(menu, cache);
+            byte[] historical = cache.getItemStack().serializeAsBytes();
+            console(args);
+            String stale = token();
+            require(stale != null, "No quantum preview");
+            cache.setAmount(STOCK + 1);
+            NetworkQuantumStorage.syncBlock(loc, cache);
+            NetworkQuantumStorage.updateDisplayItem(menu, cache);
+            console("confirm " + stale);
+            require(token() == null && cache.getAmountLong() == STOCK + 1
+                && Arrays.equals(historical, cache.getItemStack().serializeAsBytes()), "Stale preview wrote data");
+            cache.setAmount(STOCK);
+            NetworkQuantumStorage.syncBlock(loc, cache);
+            NetworkQuantumStorage.updateDisplayItem(menu, cache);
+            console(args);
+            String outputPreview = token();
+            require(outputPreview != null, "Missing output preview");
+            menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.GOLD_INGOT, 64));
+            console("confirm " + outputPreview);
+            require(token() == null && Arrays.equals(historical, cache.getItemStack().serializeAsBytes())
+                && menu.getItemInSlot(NetworkQuantumStorage.OUTPUT_SLOT).getType() == Material.GOLD_INGOT,
+                "Changed output was overwritten or stale confirmation accepted");
+            menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.DIAMOND, 64));
+            console(args);
+            String live = token();
+            require(live != null && !live.equals(stale), "Missing fresh quantum preview");
+            console("confirm " + live);
+            require(token() == null, "Confirmation was not consumed");
+            verifyQuantum(cache);
+            console("confirm " + live);
+            verifyQuantum(cache);
+        }
+        return true;
+    }
+
+    private void verifyQuantum(QuantumCache cache) {
+        var output = StorageCacheUtils.getMenu(machine()).getItemInSlot(NetworkQuantumStorage.OUTPUT_SLOT);
+        require(cache.getAmountLong() == STOCK && !cache.isVoidExcess()
+            && Long.toString(STOCK).equals(StorageCacheUtils.getBlock(machine()).getData(NetworkQuantumStorage.BS_AMOUNT))
+            && output != null && output.getType() == Material.DIAMOND && output.getAmount() == 64
+            && Arrays.equals(cache.getItemStack().serializeAsBytes(), registered(WIRE, WIRE_MODEL).serializeAsBytes()),
+            "Quantum model, output or stock mismatch");
     }
 
     private boolean repair() throws Exception {
@@ -318,7 +408,13 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
                 && second.getSizeType() == StorageUnitType.END_GAME_MAX, "Drawer tier changed");
         require(first.getStoredItemsMap().size() == 2 && second.getStoredItemsMap().size() == 2,
             "Stored item IDs changed");
-        if (ITEM_UPDATE) verifyChest();
+        if (ITEM_UPDATE) {
+            verifyChest();
+            var cache = NetworkQuantumStorage.getCaches().get(machine());
+            if (cache == null || StorageCacheUtils.getMenu(machine()) == null) return false;
+            verifyQuantum(cache);
+            getLogger().info("Verified quantum model and stock after restart");
+        }
         require(first.getStoredItemsMap().get(id("wire")).getAmount() == BIG, "Maximum balance changed");
         require(second.getStoredItemsMap().get(id("wire")).getAmount() == SECOND, "Portable balance changed");
         require(first.getStoredItemsMap().get(id("steel")).getAmount() == CONTROL, "Canonical balance changed");

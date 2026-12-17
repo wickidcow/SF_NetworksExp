@@ -18,6 +18,7 @@ import io.github.sefiraat.networks.slimefun.NetworksSlimefunItemStacks;
 import io.github.sefiraat.networks.slimefun.network.NetworkController;
 import io.github.sefiraat.networks.slimefun.network.NetworkObject;
 import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
+import io.github.sefiraat.networks.slimefun.network.QuantumItemDoctor;
 import io.github.sefiraat.networks.utils.ChunkWarmupQueue;
 import io.github.sefiraat.networks.utils.FailureCircuitBreaker;
 import io.github.sefiraat.networks.utils.TopologyDirtyQueue;
@@ -48,6 +49,7 @@ public final class NetworksDoctor {
     public static void resetRuntimeState() {
         automaticNodeCursor = 0;
         StorageItemScan.reset();
+        QuantumItemDoctor.reset();
     }
 
     public static @NotNull NetworksDoctorReport run(boolean repair) {
