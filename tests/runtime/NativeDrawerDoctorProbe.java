@@ -21,6 +21,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -44,6 +46,8 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
     private static final float FROM = 2305060F;
     private static final float TO = 2302034F;
     private int bulkPhase;
+    private final CompletableFuture<Void> saveGate = new CompletableFuture<>();
+    private String singleToken;
     private int ie2Phase;
     private Location bulkLocation(int index) { return machine().clone().add(0, 0, index); }
 
@@ -306,26 +310,43 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
                         || NetworkQuantumStorage.getCaches().get(bulkLocation(i)) == null) return false;
                 }
                 if (!exerciseQuantum()) return false;
+                bulkPhase = 1;
+                return false;
+            }
+            if (bulkPhase == 1) {
+                if (!saveGate.isDone()) {
+                    try {
+                        require(quantumBusy(), "Single confirmation completed before the save queue");
+                        verifyQuantum(NetworkQuantumStorage.getCaches().get(machine()));
+                        getLogger().info("Releasing delayed Quantum inventory save");
+                    } finally {
+                        saveGate.complete(null);
+                    }
+                    return false;
+                }
+                if (quantumBusy()) return false;
+                console("confirm " + singleToken);
+                verifyQuantum(NetworkQuantumStorage.getCaches().get(machine()));
                 for (int i = 1; i <= 4; i++) {
                     var menu = StorageCacheUtils.getMenu(bulkLocation(i));
                     menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.DIAMOND, 64));
                     NetworkQuantumStorage.setItem(menu, bulkTemplate(i, false), STOCK + i);
                 }
                 console("bulk " + machine().getWorld().getName());
-                bulkPhase = 1;
+                bulkPhase = 2;
                 return false;
             }
-            if (bulkPhase == 1) {
+            if (bulkPhase == 2) {
                 if (token() == null) return false;
                 verifyBulk(false);
                 StorageCacheUtils.getMenu(bulkLocation(3)).replaceExistingItem(
                     NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.GOLD_INGOT, 64));
                 console("confirm " + token());
                 require(token() == null, "Bulk confirmation not consumed");
-                bulkPhase = 2;
+                bulkPhase = 3;
                 return false;
             }
-            if (bulkPhase++ < 5) return false;
+            if (quantumBusy()) return false;
             verifyBulk(true);
             if (REAL_IE2 && !exerciseIE2(false)) return false;
         }
@@ -479,6 +500,22 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
             "Quantum command unavailable");
     }
 
+    private static boolean quantumBusy() throws Exception {
+        var type = Class.forName("io.github.sefiraat.networks.slimefun.network.QuantumItemDoctor");
+        var field = type.getDeclaredField("active");
+        field.setAccessible(true);
+        return field.get(null) != null;
+    }
+
+    private void delayInventorySave(Location loc) throws Exception {
+        // Queue a predecessor on the fixture's own block. Never hold a server thread or perform a write.
+        var controller = Slimefun.getDatabaseManager().getBlockDataController();
+        var chain = controller.getClass().getDeclaredMethod("chainInventorySave", String.class, Supplier.class);
+        chain.setAccessible(true);
+        chain.invoke(controller, "block:" + StorageCacheUtils.getBlock(loc).getKey(),
+            (Supplier<CompletableFuture<Void>>) () -> saveGate);
+    }
+
     private boolean exerciseQuantum() throws Exception {
         var loc = machine();
         var menu = StorageCacheUtils.getMenu(loc);
@@ -517,12 +554,34 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
                 "Changed output was overwritten or stale confirmation accepted");
             menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.DIAMOND, 64));
             console(args);
+            String withdrawal = token();
+            require(withdrawal != null, "Missing withdrawal preview");
+            var drawn = cache.withdrawItem(1);
+            require(drawn != null && drawn.getAmount() == 1 && cache.getAmountLong() == STOCK - 1
+                && cache.restoreAmount(1) == 0, "Failed to return withdrawal");
+            drawn.setAmount(0);
+            console("confirm " + withdrawal);
+            require(token() == null && !quantumBusy() && cache.getAmountLong() == STOCK
+                && Arrays.equals(historical, cache.getItemStack().serializeAsBytes()),
+                "Returned withdrawal revived stale Quantum approval");
+            console(args);
+            String restoredOutput = token();
+            require(restoredOutput != null, "Missing restored output preview");
+            int slot = NetworkQuantumStorage.OUTPUT_SLOT;
+            var original = menu.getItemInSlot(slot).clone();
+            menu.replaceExistingItem(slot, new ItemStack(Material.AIR));
+            menu.replaceExistingItem(slot, original);
+            console("confirm " + restoredOutput);
+            require(token() == null && !quantumBusy() && original.equals(menu.getItemInSlot(slot))
+                && Arrays.equals(historical, cache.getItemStack().serializeAsBytes()),
+                "Restored output revived stale Quantum approval");
+            console(args);
             String live = token();
             require(live != null && !live.equals(stale), "Missing fresh quantum preview");
+            singleToken = live;
+            delayInventorySave(loc);
             console("confirm " + live);
-            require(token() == null, "Confirmation was not consumed");
-            verifyQuantum(cache);
-            console("confirm " + live);
+            require(token() == null && quantumBusy(), "Confirmation did not await its save");
             verifyQuantum(cache);
         }
         return true;
@@ -666,6 +725,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
     }
 
     @Override public void onDisable() {
+        saveGate.complete(null);
         if (ownerProof != null && Networks.getInstance() != null) {
             Networks.getInstance().getLogger().removeHandler(ownerProof);
         }

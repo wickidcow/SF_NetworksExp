@@ -7,21 +7,24 @@ import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
 import io.github.sefiraat.networks.utils.StackUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import org.bukkit.World;
-import org.bukkit.scheduler.BukkitRunnable;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.scheduler.BukkitRunnable;
 
 import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.BS_AMOUNT;
 import static io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage.BS_CUSTOM_MAX_AMOUNT;
@@ -40,6 +43,7 @@ public final class QuantumItemDoctor {
     private static Preview pending;
     private static Batch active;
     private static final int MAX_BATCH = 16;
+    private static final long SAVE_TIMEOUT_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
     private static final long MAX_BYTES = 4L * 1024 * 1024;
 
     private QuantumItemDoctor() { }
@@ -93,11 +97,8 @@ public final class QuantumItemDoctor {
                     sender.sendMessage("Quantum preview missing, expired or already used. Preview again.");
                     return;
                 }
-                if (previous.bulk) {
-                    new Batch(sender, null, previous).start();
-                    return;
-                }
-                location = previous.entries.getFirst().location;
+                new Batch(sender, null, previous).start();
+                return;
             } else if ((args.length == 3 || args.length == 4) && args[2].equalsIgnoreCase("bulk")) {
                 World world = args.length == 4 ? Bukkit.getWorld(args[3]) : null;
                 require("World is not loaded.", args.length == 3 || world != null);
@@ -117,26 +118,12 @@ public final class QuantumItemDoctor {
             if (cache == null) throw new IllegalStateException();
             synchronized (cache) {
                 State current = inspect(location, cache);
-                if (confirm) {
-                    if (!current.matches(previous.entries.getFirst().state)) {
-                        sender.sendMessage("Quantum storage changed. Preview again.");
-                        return;
-                    }
-                    publish(location, current);
-                    sender.sendMessage("Quantum model updated and read back: " + current.id + " x" + current.amount
-                        + ". Verify again after a normal restart.");
-                } else {
-                    Entry entry = new Entry(location, current);
-                    sender.sendMessage("Quantum preview (no writes): " + describe(entry));
-                    offer(sender, List.of(entry), false);
-                }
+                Entry entry = new Entry(location, current);
+                sender.sendMessage("Quantum preview (no writes): " + describe(entry));
+                offer(sender, List.of(entry), false);
             }
         } catch (Refused failure) {
             sender.sendMessage("Quantum update refused: " + failure.getMessage());
-        } catch (UncertainWrite failure) {
-            Networks.getInstance().getLogger().log(java.util.logging.Level.SEVERE,
-                "Quantum write could not be verified. Stop transfers and inspect " + failure.getMessage(), failure);
-            sender.sendMessage("Quantum state uncertain. Stop transfers and inspect the server log before retrying.");
         } catch (RuntimeException | LinkageError failure) {
             sender.sendMessage("Quantum update refused. Check coordinates, cache, idle slots and exact item metadata.");
         }
@@ -154,6 +141,8 @@ public final class QuantumItemDoctor {
         private int skipped;
         private int updated;
         private long retained;
+        private CompletableFuture<?> saving;
+        private long submitted;
 
         Batch(CommandSender sender, World world, Preview approved) {
             this.sender = sender;
@@ -165,6 +154,10 @@ public final class QuantumItemDoctor {
         void start() {
             runTaskTimer(Networks.getInstance(), 1L, 1L);
             active = this;
+            if (approved != null && !approved.bulk) {
+                run(); // Keep the single-store compare and publication in the command tick.
+                return;
+            }
             sender.sendMessage(approved == null ? "Quantum bulk preview started. No writes."
                 : "Confirming " + approved.entries.size() + " quantum updates individually.");
         }
@@ -173,6 +166,7 @@ public final class QuantumItemDoctor {
         public void run() {
             try {
                 if (approved == null) scan();
+                else if (saving != null) checkSave();
                 else applyOne();
             } catch (RuntimeException | LinkageError failure) {
                 reset();
@@ -227,15 +221,68 @@ public final class QuantumItemDoctor {
                 synchronized (state.cache) {
                     require("Cache changed.", entry.location.isWorldLoaded() && getCaches().get(entry.location) == state.cache);
                     State current = inspect(entry.location, state.cache);
-                    require("Storage changed.", current.matches(state));
+                    require(approved.bulk ? "Storage changed." : "Quantum storage changed. Preview again.",
+                        current.matches(state));
+                    // Resolve the optional Legacy contract before touching either live copy.
+                    var controller = Slimefun.getDatabaseManager().getBlockDataController();
+                    Method save = requireSaveSupport(controller, entry.location);
                     publish(entry.location, current);
-                    updated++;
+                    // After submission we must never restore a snapshot over a later transfer.
+                    try {
+                        saving = (CompletableFuture<?>) save.invoke(controller, current.data);
+                        if (saving == null) throw new IllegalStateException("Missing save receipt");
+                        submitted = System.nanoTime();
+                    } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                        throw new UncertainWrite(entry.location, failure);
+                    }
                 }
-                sender.sendMessage("Quantum updated: " + describe(entry));
             } catch (Refused failure) {
                 skipped++;
+                if (!approved.bulk) {
+                    reset();
+                    sender.sendMessage("Quantum update refused: " + failure.getMessage());
+                    return;
+                }
                 sender.sendMessage("Quantum skipped: " + describe(entry) + " | " + failure.getMessage());
+                finishIfLast();
             }
+        }
+
+        private void checkSave() {
+            Entry entry = approved.entries.get(processed - 1);
+            State state = entry.state;
+            try {
+                if (!saving.isDone()) {
+                    if (System.nanoTime() - submitted < SAVE_TIMEOUT_NANOS) return;
+                    throw new IllegalStateException("Inventory save timed out. A queued save may still complete.");
+                }
+                if (saving.isCompletedExceptionally()) {
+                    if (saving.isCancelled()) throw new IllegalStateException("Inventory save cancelled");
+                    throw new IllegalStateException("Inventory save failed", saving.exceptionNow());
+                }
+                synchronized (state.cache) {
+                    require("Storage changed during save.", published(entry.location, state));
+                    var machine = SlimefunItem.getById(state.data.getSfId());
+                    require("Quantum block changed during save.", machine instanceof NetworkQuantumStorage
+                        && !machine.isDisabled() && entry.location.getBlock().getType() == machine.getItem().getType());
+                    requireSaveSupport(Slimefun.getDatabaseManager().getBlockDataController(), entry.location);
+                }
+            } catch (RuntimeException | LinkageError failure) {
+                throw new UncertainWrite(entry.location, failure);
+            }
+            saving = null;
+            updated++;
+            if (!approved.bulk) {
+                reset();
+                sender.sendMessage("Quantum model updated and read back: " + state.id + " x" + state.amount
+                    + ". Save queue completed. Verify again after a normal restart.");
+                return;
+            }
+            sender.sendMessage("Quantum updated: " + describe(entry));
+            finishIfLast();
+        }
+
+        private void finishIfLast() {
             if (processed == approved.entries.size()) {
                 reset();
                 sender.sendMessage("Quantum bulk complete: " + updated + " verified, " + skipped
@@ -245,6 +292,7 @@ public final class QuantumItemDoctor {
     }
 
     private record State(QuantumCache cache, SlimefunBlockData data, BlockMenu menu, String id, String change,
+                         long cacheRevision, long menuRevision,
                          long amount, long limit, boolean voiding, byte[] before, byte[] after,
                          byte[] display, byte[] replacement, byte[] output) {
         long payloadBytes() {
@@ -252,8 +300,14 @@ public final class QuantumItemDoctor {
                 + (output == null ? 0 : output.length);
         }
 
+        boolean revisionsMatch(long cacheWrites, long menuWrites) {
+            return cache.getMutationRevision() == cacheRevision + cacheWrites
+                && changeSequence(menu) == menuRevision + menuWrites;
+        }
+
         boolean matches(State other) {
             return cache == other.cache && data == other.data && menu == other.menu && id.equals(other.id)
+                && cacheRevision == other.cacheRevision && menuRevision == other.menuRevision
                 && amount == other.amount && limit == other.limit && voiding == other.voiding
                 && Arrays.equals(before, other.before) && Arrays.equals(after, other.after)
                 && Arrays.equals(display, other.display) && Arrays.equals(replacement, other.replacement)
@@ -305,6 +359,10 @@ public final class QuantumItemDoctor {
             && loc.getBlock().getType() == machine.getItem().getType()
             && cache.getAmountLong() > 0 && cache.getAmountLong() <= cache.getLimitLong()
             && cache.getLimitLong() <= ((NetworkQuantumStorage) machine).getMaxAmount());
+        long cacheRevision = cache.getMutationRevision();
+        long menuRevision = changeSequence(menu);
+        require("Change counter exhausted.", cacheRevision < Long.MAX_VALUE - 1
+            && menuRevision >= 0 && menuRevision < Long.MAX_VALUE - 1);
         byte[] before = bytes(cache.getItemStack());
         require("No stored item.", before != null);
         ItemStack old = detached(before);
@@ -340,10 +398,10 @@ public final class QuantumItemDoctor {
         byte[] replacement = nextDisplay.serializeAsBytes();
         require("The menu cannot restore the exact item.", Arrays.equals(after, decodeDisplay(detached(replacement), cache.supportsCustomMaxAmount()).serializeAsBytes()));
         State s = new State(cache, data, menu, id, (prior == null ? "absent" : Integer.toString(prior.floats().getFirst().intValue())) + " -> "
-            + target.floats().getFirst().intValue(), cache.getAmountLong(), cache.getLimitLong(),
+            + target.floats().getFirst().intValue(), cacheRevision, menuRevision, cache.getAmountLong(), cache.getLimitLong(),
             cache.isVoidExcess(), before, after, display, replacement, bytes(menu.getItemInSlot(OUTPUT_SLOT)));
         require("Storage changed or busy. Close viewers and check the display.", owned(loc, s) && Arrays.equals(before, bytes(cache.getItemStack()))
-            && Arrays.equals(display, bytes(menu.getItemInSlot(ITEM_SLOT))));
+            && Arrays.equals(display, bytes(menu.getItemInSlot(ITEM_SLOT))) && s.revisionsMatch(0, 0));
         return s;
     }
 
@@ -357,23 +415,57 @@ public final class QuantumItemDoctor {
         }
     }
 
+    // Other supported cores may lack these Legacy-only APIs. Never substitute a best-effort save.
+    private static long changeSequence(BlockMenu menu) {
+        try {
+            if (menu.getClass().getMethod("captureChangeSequence").invoke(menu) instanceof Long sequence) {
+                return sequence;
+            }
+        } catch (ReflectiveOperationException failure) {
+            throw new Refused("Menu change tracking unavailable. Check the installed core.");
+        }
+        throw new Refused("Unsupported menu change sequence.");
+    }
+
+    private static Method requireSaveSupport(Object controller, Location loc) {
+        try {
+            Class<?> type = controller.getClass();
+            Method save = type.getMethod("saveCurrentBlockInventoryAsync", SlimefunBlockData.class);
+            require("Unsupported save receipt.", save.getReturnType() == CompletableFuture.class);
+            require("Inventory recovery is pending.",
+                Boolean.FALSE.equals(type.getMethod("isInventoryMutationBlocked", Location.class).invoke(controller, loc)));
+            return save;
+        } catch (ReflectiveOperationException failure) {
+            throw new Refused("Current-owner inventory saves unavailable. Check the installed core.");
+        }
+    }
+
+    private static boolean published(Location loc, State s) {
+        return owned(loc, s) && Arrays.equals(s.after, bytes(s.cache.getItemStack()))
+            && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
+            && s.revisionsMatch(1, 1);
+    }
+
     private static void publish(Location loc, State s) {
         ItemStack original = s.cache.getItemStack();
         ItemStack candidate = detached(s.after);
         ItemStack display = detached(s.replacement);
         require("Storage changed before writing.", owned(loc, s) && original == s.cache.getItemStack()
-            && Arrays.equals(s.before, bytes(original)) && Arrays.equals(s.display, bytes(s.menu.getItemInSlot(ITEM_SLOT))));
+            && Arrays.equals(s.before, bytes(original)) && Arrays.equals(s.display, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
+            && s.revisionsMatch(0, 0));
         try {
             // No slot callback between the ownership check and readback. The menu still marks itself dirty.
             s.menu.replaceExistingItem(ITEM_SLOT, display, false);
             require("Display readback failed.", owned(loc, s) && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
-                && Arrays.equals(s.before, bytes(s.cache.getItemStack())));
+                && Arrays.equals(s.before, bytes(s.cache.getItemStack())) && s.revisionsMatch(0, 1));
             s.cache.setItemStack(candidate);
-            require("Template readback failed.", owned(loc, s) && Arrays.equals(s.after, bytes(s.cache.getItemStack()))
-                && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT))));
+            require("Template readback failed.", published(loc, s));
         } catch (RuntimeException | LinkageError failure) {
             try {
-                require("Ownership lost.", owned(loc, s));
+                // Never undo a newer transfer, even if the old bytes have returned.
+                boolean wroteTemplate = s.cache.getItemStack() == candidate;
+                boolean wroteDisplay = Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)));
+                require("Ownership lost.", owned(loc, s) && s.revisionsMatch(wroteTemplate ? 1 : 0, wroteDisplay ? 1 : 0));
                 if (s.cache.getItemStack() == candidate && Arrays.equals(s.after, bytes(candidate))) {
                     s.cache.setItemStack(original);
                 }

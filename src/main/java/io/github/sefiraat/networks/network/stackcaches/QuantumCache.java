@@ -27,7 +27,24 @@ public class QuantumCache extends ItemStackCache {
     @Getter
     private volatile boolean voidExcess;
 
+    // Only compared on the same live cache under its monitor. Never persisted with stored items.
+    private transient long mutationRevision;
+
+    public synchronized long getMutationRevision() {
+        return mutationRevision;
+    }
+
+    private void changed() {
+        if (mutationRevision < Long.MAX_VALUE) mutationRevision++;
+    }
+
+    private void updateAmount(long value) {
+        if (this.amount != value) changed();
+        this.amount = value;
+    }
+
     public synchronized void setVoidExcess(boolean voidExcess) {
+        if (this.voidExcess != voidExcess) changed();
         this.voidExcess = voidExcess;
     }
 
@@ -66,7 +83,9 @@ public class QuantumCache extends ItemStackCache {
 
     public synchronized void setLimit(long newLimit) {
         // Lowering a configured limit must never delete already stored items.
-        this.limit = Math.max(Math.max(1L, newLimit), this.amount);
+        long effective = Math.max(Math.max(1L, newLimit), this.amount);
+        if (this.limit != effective) changed();
+        this.limit = effective;
     }
 
     public int getAmountInt() {
@@ -82,7 +101,7 @@ public class QuantumCache extends ItemStackCache {
     }
 
     public synchronized void setAmount(long newAmount) {
-        this.amount = clampAmount(repairLegacyNegative(newAmount), this.limit);
+        updateAmount(clampAmount(repairLegacyNegative(newAmount), this.limit));
     }
 
     /**
@@ -96,7 +115,7 @@ public class QuantumCache extends ItemStackCache {
 
         final long capacity = Math.max(0L, this.limit - this.amount);
         final int accepted = (int) Math.min((long) incoming, capacity);
-        this.amount += accepted;
+        updateAmount(this.amount + accepted);
         return this.voidExcess ? 0 : incoming - accepted;
     }
 
@@ -128,7 +147,7 @@ public class QuantumCache extends ItemStackCache {
         if (!StackUtils.itemsMatch(this, template)) return incoming;
         final QuantumBulkAdmission.Plan plan = QuantumBulkAdmission.plan(
             this.amount, this.limit, incoming, this.voidExcess, exact);
-        this.amount = plan.stored();
+        updateAmount(plan.stored());
         return plan.remainder();
     }
 
@@ -143,7 +162,7 @@ public class QuantumCache extends ItemStackCache {
         }
         final long capacity = Math.max(0L, this.limit - this.amount);
         final int accepted = (int) Math.min((long) restored, capacity);
-        this.amount += accepted;
+        updateAmount(this.amount + accepted);
         return restored - accepted;
     }
 
@@ -151,7 +170,7 @@ public class QuantumCache extends ItemStackCache {
         if (removed <= 0) {
             return;
         }
-        this.amount = Math.max(0L, this.amount - removed);
+        updateAmount(Math.max(0L, this.amount - removed));
     }
 
     @Nullable
@@ -167,7 +186,7 @@ public class QuantumCache extends ItemStackCache {
 
         final ItemStack clone = this.getItemStack().clone();
         clone.setAmount(withdrawn);
-        this.amount -= withdrawn;
+        updateAmount(this.amount - withdrawn);
         return clone;
     }
 
@@ -188,6 +207,7 @@ public class QuantumCache extends ItemStackCache {
         ItemMeta meta = itemStack == null ? null : itemStack.getItemMeta();
         super.setItemStack(itemStack);
         storedItemMeta = meta;
+        changed();
     }
 
     @Nullable
