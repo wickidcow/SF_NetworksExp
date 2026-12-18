@@ -554,6 +554,28 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin implements Slimefu
                 "Changed output was overwritten or stale confirmation accepted");
             menu.replaceExistingItem(NetworkQuantumStorage.OUTPUT_SLOT, new ItemStack(Material.DIAMOND, 64));
             console(args);
+            String withdrawal = token();
+            require(withdrawal != null, "Missing withdrawal preview");
+            var drawn = cache.withdrawItem(1);
+            require(drawn != null && drawn.getAmount() == 1 && cache.getAmountLong() == STOCK - 1
+                && cache.restoreAmount(1) == 0, "Failed to return withdrawal");
+            drawn.setAmount(0);
+            console("confirm " + withdrawal);
+            require(token() == null && !quantumBusy() && cache.getAmountLong() == STOCK
+                && Arrays.equals(historical, cache.getItemStack().serializeAsBytes()),
+                "Returned withdrawal revived stale Quantum approval");
+            console(args);
+            String restoredOutput = token();
+            require(restoredOutput != null, "Missing restored output preview");
+            int slot = NetworkQuantumStorage.OUTPUT_SLOT;
+            var original = menu.getItemInSlot(slot).clone();
+            menu.replaceExistingItem(slot, new ItemStack(Material.AIR));
+            menu.replaceExistingItem(slot, original);
+            console("confirm " + restoredOutput);
+            require(token() == null && !quantumBusy() && original.equals(menu.getItemInSlot(slot))
+                && Arrays.equals(historical, cache.getItemStack().serializeAsBytes()),
+                "Restored output revived stale Quantum approval");
+            console(args);
             String live = token();
             require(live != null && !live.equals(stale), "Missing fresh quantum preview");
             singleToken = live;

@@ -267,7 +267,7 @@ def boot(root: Path, java: Path, stage: str, item_update: bool, ie2: bool) -> in
         release = output.find("Releasing delayed Quantum inventory save")
         require(0 <= release < output.find("Quantum model updated and read back: COPPER_WIRE"),
                 "Single update reported success before the delayed save")
-        require(output.count("Quantum storage changed. Preview again.") == 2
+        require(output.count("Quantum storage changed. Preview again.") == 4
                 and output.count("Quantum model updated and read back: COPPER_WIRE x2147483666.") == 1
                 and "Quantum update refused: Additional metadata differs. Item protected." in output
                 and "Quantum preview missing, expired or already used." in output,

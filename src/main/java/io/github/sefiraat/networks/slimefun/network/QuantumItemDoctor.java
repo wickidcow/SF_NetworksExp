@@ -292,6 +292,7 @@ public final class QuantumItemDoctor {
     }
 
     private record State(QuantumCache cache, SlimefunBlockData data, BlockMenu menu, String id, String change,
+                         long cacheRevision, long menuRevision,
                          long amount, long limit, boolean voiding, byte[] before, byte[] after,
                          byte[] display, byte[] replacement, byte[] output) {
         long payloadBytes() {
@@ -299,8 +300,14 @@ public final class QuantumItemDoctor {
                 + (output == null ? 0 : output.length);
         }
 
+        boolean revisionsMatch(long cacheWrites, long menuWrites) {
+            return cache.getMutationRevision() == cacheRevision + cacheWrites
+                && changeSequence(menu) == menuRevision + menuWrites;
+        }
+
         boolean matches(State other) {
             return cache == other.cache && data == other.data && menu == other.menu && id.equals(other.id)
+                && cacheRevision == other.cacheRevision && menuRevision == other.menuRevision
                 && amount == other.amount && limit == other.limit && voiding == other.voiding
                 && Arrays.equals(before, other.before) && Arrays.equals(after, other.after)
                 && Arrays.equals(display, other.display) && Arrays.equals(replacement, other.replacement)
@@ -352,6 +359,10 @@ public final class QuantumItemDoctor {
             && loc.getBlock().getType() == machine.getItem().getType()
             && cache.getAmountLong() > 0 && cache.getAmountLong() <= cache.getLimitLong()
             && cache.getLimitLong() <= ((NetworkQuantumStorage) machine).getMaxAmount());
+        long cacheRevision = cache.getMutationRevision();
+        long menuRevision = changeSequence(menu);
+        require("Change counter exhausted.", cacheRevision < Long.MAX_VALUE - 1
+            && menuRevision >= 0 && menuRevision < Long.MAX_VALUE - 1);
         byte[] before = bytes(cache.getItemStack());
         require("No stored item.", before != null);
         ItemStack old = detached(before);
@@ -387,10 +398,10 @@ public final class QuantumItemDoctor {
         byte[] replacement = nextDisplay.serializeAsBytes();
         require("The menu cannot restore the exact item.", Arrays.equals(after, decodeDisplay(detached(replacement), cache.supportsCustomMaxAmount()).serializeAsBytes()));
         State s = new State(cache, data, menu, id, (prior == null ? "absent" : Integer.toString(prior.floats().getFirst().intValue())) + " -> "
-            + target.floats().getFirst().intValue(), cache.getAmountLong(), cache.getLimitLong(),
+            + target.floats().getFirst().intValue(), cacheRevision, menuRevision, cache.getAmountLong(), cache.getLimitLong(),
             cache.isVoidExcess(), before, after, display, replacement, bytes(menu.getItemInSlot(OUTPUT_SLOT)));
         require("Storage changed or busy. Close viewers and check the display.", owned(loc, s) && Arrays.equals(before, bytes(cache.getItemStack()))
-            && Arrays.equals(display, bytes(menu.getItemInSlot(ITEM_SLOT))));
+            && Arrays.equals(display, bytes(menu.getItemInSlot(ITEM_SLOT))) && s.revisionsMatch(0, 0));
         return s;
     }
 
@@ -405,6 +416,17 @@ public final class QuantumItemDoctor {
     }
 
     // Other supported cores may lack these Legacy-only APIs. Never substitute a best-effort save.
+    private static long changeSequence(BlockMenu menu) {
+        try {
+            if (menu.getClass().getMethod("captureChangeSequence").invoke(menu) instanceof Long sequence) {
+                return sequence;
+            }
+        } catch (ReflectiveOperationException failure) {
+            throw new Refused("Menu change tracking unavailable. Check the installed core.");
+        }
+        throw new Refused("Unsupported menu change sequence.");
+    }
+
     private static Method requireSaveSupport(Object controller, Location loc) {
         try {
             Class<?> type = controller.getClass();
@@ -420,7 +442,8 @@ public final class QuantumItemDoctor {
 
     private static boolean published(Location loc, State s) {
         return owned(loc, s) && Arrays.equals(s.after, bytes(s.cache.getItemStack()))
-            && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)));
+            && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
+            && s.revisionsMatch(1, 1);
     }
 
     private static void publish(Location loc, State s) {
@@ -428,17 +451,21 @@ public final class QuantumItemDoctor {
         ItemStack candidate = detached(s.after);
         ItemStack display = detached(s.replacement);
         require("Storage changed before writing.", owned(loc, s) && original == s.cache.getItemStack()
-            && Arrays.equals(s.before, bytes(original)) && Arrays.equals(s.display, bytes(s.menu.getItemInSlot(ITEM_SLOT))));
+            && Arrays.equals(s.before, bytes(original)) && Arrays.equals(s.display, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
+            && s.revisionsMatch(0, 0));
         try {
             // No slot callback between the ownership check and readback. The menu still marks itself dirty.
             s.menu.replaceExistingItem(ITEM_SLOT, display, false);
             require("Display readback failed.", owned(loc, s) && Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)))
-                && Arrays.equals(s.before, bytes(s.cache.getItemStack())));
+                && Arrays.equals(s.before, bytes(s.cache.getItemStack())) && s.revisionsMatch(0, 1));
             s.cache.setItemStack(candidate);
             require("Template readback failed.", published(loc, s));
         } catch (RuntimeException | LinkageError failure) {
             try {
-                require("Ownership lost.", owned(loc, s));
+                // Never undo a newer transfer, even if the old bytes have returned.
+                boolean wroteTemplate = s.cache.getItemStack() == candidate;
+                boolean wroteDisplay = Arrays.equals(s.replacement, bytes(s.menu.getItemInSlot(ITEM_SLOT)));
+                require("Ownership lost.", owned(loc, s) && s.revisionsMatch(wroteTemplate ? 1 : 0, wroteDisplay ? 1 : 0));
                 if (s.cache.getItemStack() == candidate && Arrays.equals(s.after, bytes(candidate))) {
                     s.cache.setItemStack(original);
                 }
