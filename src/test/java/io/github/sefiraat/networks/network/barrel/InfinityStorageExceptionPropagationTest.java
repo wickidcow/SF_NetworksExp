@@ -69,6 +69,8 @@ class InfinityStorageExceptionPropagationTest {
         SlimefunItem storageItem = mock(SlimefunItem.class);
         BlockMenu menu = mock(BlockMenu.class);
         ItemStack offered = new ItemStack(Material.DIAMOND, 8);
+        when(menu.getSize()).thenReturn(54);
+        when(menu.getItemInSlot(10)).thenReturn(null, new ItemStack(Material.DIAMOND, 4));
         when(integration.getInputSlots(storageItem)).thenReturn(new int[]{10});
         when(integration.isStorageUnitItem(offered)).thenReturn(false);
         when(integration.getLiveTemplate(location, storageItem)).thenReturn(null);
@@ -80,7 +82,9 @@ class InfinityStorageExceptionPropagationTest {
             storage.when(() -> StorageCacheUtils.getMenu(location)).thenReturn(menu);
             insertion.when(() -> BlockMenuUtil.pushItem(
                 eq(menu), eq(offered), any(int[].class))).thenAnswer(invocation -> {
-                    offered.setAmount(4);
+                    ItemStack working = invocation.getArgument(1);
+                    assertNotSame(offered, working);
+                    working.setAmount(4);
                     throw new IllegalStateException("Wrote a partial stack then failed");
                 });
 

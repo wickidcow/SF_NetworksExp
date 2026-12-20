@@ -62,7 +62,8 @@ public final class InfinityExpansion2Barrel extends BarrelIdentity {
             final ItemStack withdrawn = InfinityExpansion2Withdrawal.withdraw(
                 menu, getOutputSlot(), itemRequest.getItemStack(), itemRequest.getAmount(),
                 (slot, amount) -> BlockMenuUtil.consumeItem(menu, slot, amount));
-            if (withdrawn != null && integration.isTransferBlocked(getLocation(), storageUnit)) {
+            if (withdrawn != null && (StorageCacheUtils.getMenu(getLocation()) != menu
+                || integration.isTransferBlocked(getLocation(), storageUnit))) {
                 // Source may already have been debited. Never expose uncertain
                 // stock or manufacture a speculative restoration to the network.
                 throw new IE2HeldStorageException("IE2 hold changed during physical output debit");
@@ -99,8 +100,13 @@ public final class InfinityExpansion2Barrel extends BarrelIdentity {
                 if (integration.isTransferBlocked(getLocation(), storageUnit)) {
                     return;
                 }
-                BlockMenuUtil.pushItem(menu, item, inputSlots);
-                if (integration.isTransferBlocked(getLocation(), storageUnit)) {
+                if (StorageCacheUtils.getMenu(getLocation()) != menu) {
+                    throw new IE2HeldStorageException("IE2 input owner changed before deposit");
+                }
+                IE2SlotTransfer.deposit(menu, inputSlots, item,
+                    (working, slot) -> BlockMenuUtil.pushItem(menu, working, slot));
+                if (StorageCacheUtils.getMenu(getLocation()) != menu
+                    || integration.isTransferBlocked(getLocation(), storageUnit)) {
                     // A setter callback could have changed IE2 cache ownership.
                     // Leave its physical slot for operator reconciliation.
                     throw new IE2HeldStorageException("IE2 hold changed during physical input insertion");

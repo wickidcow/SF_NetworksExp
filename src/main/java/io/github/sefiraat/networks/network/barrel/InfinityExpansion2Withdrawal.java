@@ -2,20 +2,17 @@ package io.github.sefiraat.networks.network.barrel;
 
 import com.balugaq.netex.utils.BlockMenuUtil;
 import io.github.sefiraat.networks.utils.StackUtils;
-import java.util.Collections;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.Set;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import static io.github.sefiraat.networks.network.barrel.IE2SlotTransfer.*;
+
 /** Verifies the actual IE2 output slots before issuing a detached withdrawal receipt. */
 final class InfinityExpansion2Withdrawal {
-    // Only active calls retain a menu. Different adapter instances may share the same menu.
-    private static final Set<BlockMenu> ACTIVE = Collections.newSetFromMap(new IdentityHashMap<>());
-
     @FunctionalInterface
     interface SourceConsumer {
         void consume(int slot, int amount);
@@ -37,17 +34,11 @@ final class InfinityExpansion2Withdrawal {
         if (requested <= 0 || empty(target) || outputSlots.length == 0) {
             return null;
         }
-        synchronized (ACTIVE) {
-            if (!ACTIVE.add(menu)) {
-                throw new IllegalStateException("Reentrant IE2 output withdrawal is unverified");
-            }
-        }
+        enter(menu);
         try {
             return withdrawOwned(menu, outputSlots.clone(), target, requested, consumer);
         } finally {
-            synchronized (ACTIVE) {
-                ACTIVE.remove(menu);
-            }
+            leave(menu);
         }
     }
 
@@ -130,28 +121,4 @@ final class InfinityExpansion2Withdrawal {
         }
     }
 
-    private static @Nullable ItemStack snapshot(@Nullable ItemStack source) {
-        if (empty(source)) return null;
-        final ItemStack cloned = source.clone();
-        if (cloned != source && same(source, cloned)) return cloned;
-        // Some SlimefunItemStack clone implementations rebuild a template. Only
-        // accept a fallback copy when its exact original metadata survives.
-        final ItemStack detached = new ItemStack(source.getType(), source.getAmount());
-        if (source.hasItemMeta() && !detached.setItemMeta(source.getItemMeta())) {
-            throw new IllegalStateException("IE2 output metadata could not be copied");
-        }
-        if (!same(source, detached)) {
-            throw new IllegalStateException("IE2 output could not be snapshotted without changing identity");
-        }
-        return detached;
-    }
-
-    private static boolean same(@Nullable ItemStack expected, @Nullable ItemStack actual) {
-        if (empty(expected)) return empty(actual);
-        return !empty(actual) && expected.getAmount() == actual.getAmount() && expected.isSimilar(actual);
-    }
-
-    private static boolean empty(@Nullable ItemStack item) {
-        return item == null || item.getType().isAir() || item.getAmount() <= 0;
-    }
 }
