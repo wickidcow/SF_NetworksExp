@@ -21,6 +21,8 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+PUBLISHED_CORE = "30b31120b0ed79c32efc7d5d83e605c756a02047"
+PUBLISHED_SHA256 = "a82b1f0b55173f4321d7e76df17a2bcfe952c7a20c8a9579c97ea83113f14fc0"
 ITEM_UPDATE_CORE = "57184d9446be8751866e30c4a1aca764f0421b38"
 CORE_HEAD = "3cb1302d8965ab8142cd633b852faf8c93bfdbee"
 # PR checkout used this merge commit; its tree is exactly CORE_HEAD.
@@ -312,17 +314,22 @@ def main() -> None:
             require(sha(args.ie2_dir / filename) == checksum, f"Wrong integration artifact: {filename}")
     head = ITEM_UPDATE_CORE if args.item_update else CORE_HEAD
     built = ITEM_UPDATE_CORE if args.item_update else CORE_BUILT_COMMIT
-    require(args.core_head == head, "Not the exact v84 integration source")
+    version = "4.1.84"
+    if not args.item_update and args.core_head == PUBLISHED_CORE:
+        head = built = PUBLISHED_CORE
+        version = "4.1.85"
+        require(args.core_sha256 == PUBLISHED_SHA256, "Published v85 core digest mismatch")
+    require(args.core_head == head, "Not the pinned integration source")
     require(re.fullmatch(r"[0-9a-f]{40}", args.networks_head) is not None, "Exact Networks source missing")
     for path, digest in ((args.core, args.core_sha256), (args.networks, args.networks_sha256),
                          (args.server, PAPER_PINS[args.paper_build])):
         require(path.is_file() and zipfile.is_zipfile(path) and sha(path) == digest, f"Input SHA mismatch: {path}")
     with zipfile.ZipFile(args.core) as jar:
-        require(hashlib.sha256(jar.read("item-models.yml")).hexdigest() == MAP_SHA256, "Exact v84 model map mismatch")
+        require(hashlib.sha256(jar.read("item-models.yml")).hexdigest() == MAP_SHA256, "Pinned model map mismatch")
         properties = dict(line.split("=", 1) for line in jar.read("git.properties").decode().splitlines()
                           if line and not line.startswith("#") and "=" in line)
         require(properties.get("git.source.commit") == built
-                and properties.get("git.build.version") == "4.1.84", "Embedded exact v84 source/version mismatch")
+                and properties.get("git.build.version") == version, "Embedded source/version mismatch")
     root = args.work_dir.resolve()
     root.mkdir(parents=True, exist_ok=False)
     windows = os.name == "nt"
@@ -428,7 +435,7 @@ def main() -> None:
                     changed_templates=1, archive_sha256=archive_digest,
                     placed_amount=MAXIMUM + 7, portable_amount=32)
     manifest.write_text(json.dumps(evidence, indent=2) + "\n")
-    print(f"PASS: native v84 Networks Doctor on Paper {args.paper_build} ({backend}), "
+    print(f"PASS: native {version} Networks Doctor on Paper {args.paper_build} ({backend}), "
           "one model-only change, conserved placed/portable stock, clean ordinary restart")
 
 
