@@ -569,7 +569,7 @@ jobs:
           retention-days: 14
 
   native_drawer_doctor_pair:
-    name: Qualify exact v84 core and current Networks native drawer migration
+    name: Qualify published v85 core and current Networks native drawer migration
     needs: [build, paper26_3_compile]
     uses: ./.github/workflows/native-drawer-doctor-pair.yml
 

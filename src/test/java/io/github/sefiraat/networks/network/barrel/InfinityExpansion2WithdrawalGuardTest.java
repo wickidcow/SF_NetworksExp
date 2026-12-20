@@ -154,6 +154,65 @@ class InfinityExpansion2WithdrawalGuardTest {
         assertEquals(8, items.get(16).getAmount());
     }
 
+    @Test
+    void declinedWritesNeverConsumeTheOriginalEvenWhenTheHelperEmptiesItsCopy() {
+        ItemStack offered = diamond(23);
+        IE2SlotTransfer.deposit(menu, new int[]{10}, offered, (copy, slot) -> copy.setAmount(0));
+        assertEquals(23, offered.getAmount());
+        assertTrue(items.isEmpty());
+    }
+
+    @Test
+    void partialWritesChargeOnlyTheObservedDeltaOnBothNormalAndExceptionalReturn() {
+        for (boolean fail : new boolean[]{false, true}) {
+            items.put(10, diamond(14));
+            ItemStack offered = diamond(20);
+            Runnable transfer = () -> IE2SlotTransfer.deposit(menu, new int[]{10}, offered, (copy, slot) -> {
+                assertNotSame(copy, offered);
+                items.put(slot, diamond(21));
+                copy.setAmount(0);
+                if (fail) throw new IllegalStateException("late rejection");
+            });
+            if (fail) assertThrows(IllegalStateException.class, transfer::run);
+            else transfer.run();
+            assertEquals(13, offered.getAmount());
+            assertEquals(34, items.get(10).getAmount() + offered.getAmount());
+        }
+    }
+
+    @Test
+    void wideMatchersCannotEraseDistinctTypedDataOrCountAReentrantDeposit() {
+        ItemStack offered = diamond(10);
+        offered.editMeta(meta -> meta.getPersistentDataContainer().set(
+            new NamespacedKey("fixture", "owner"), PersistentDataType.STRING, "retained"));
+        items.put(10, diamond(20));
+        IE2SlotTransfer.deposit(menu, new int[]{10}, offered, (copy, slot) -> fail("Incompatible merge"));
+        assertEquals(10, offered.getAmount());
+        assertEquals(20, items.get(10).getAmount());
+        IE2SlotTransfer.deposit(menu, new int[]{11}, offered, (copy, slot) -> {
+            assertThrows(IllegalStateException.class,
+                () -> InfinityExpansion2Withdrawal.withdraw(menu, new int[]{10}, diamond(1), 1));
+            assertThrows(IllegalStateException.class,
+                () -> IE2SlotTransfer.deposit(menu, new int[]{12}, offered, (stack, i) -> fail()));
+            items.put(slot, copy);
+        });
+        assertEquals(0, offered.getAmount());
+        assertEquals("retained", items.get(11).getItemMeta().getPersistentDataContainer()
+            .get(new NamespacedKey("fixture", "owner"), PersistentDataType.STRING));
+    }
+
+    @Test
+    void depositsValidateEverySlotBeforeWritingAndRejectInflatedCredits() {
+        ItemStack offered = diamond(8);
+        for (int[] slots : new int[][]{{10, 10}, {10, 54}, {10, -1}}) {
+            assertThrows(IllegalStateException.class,
+                () -> IE2SlotTransfer.deposit(menu, slots, offered, (copy, slot) -> fail("must not write")));
+        }
+        assertThrows(IllegalStateException.class,
+            () -> IE2SlotTransfer.deposit(menu, new int[]{10}, offered, (copy, slot) -> items.put(slot, diamond(9))));
+        assertEquals(8, offered.getAmount());
+    }
+
     private void successfulSetter() {
         doAnswer(call -> {
             items.put(call.getArgument(0), copy(call.getArgument(1)));
