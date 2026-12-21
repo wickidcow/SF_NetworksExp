@@ -121,7 +121,7 @@ public final class QuantumItemDoctor {
             QuantumCache cache = getCaches().get(location);
             if (cache == null) throw new IllegalStateException();
             synchronized (cache) {
-                State current = inspect(location, cache, lore);
+                State current = inspect(location, cache, lore, null);
                 Entry entry = new Entry(location, current);
                 sender.sendMessage("Quantum preview (no writes): " + describe(entry));
                 offer(sender, List.of(entry), false);
@@ -145,6 +145,7 @@ public final class QuantumItemDoctor {
         private int skipped;
         private int updated;
         private long retained;
+        private CompletableFuture<?> reading;
         private CompletableFuture<?> saving;
         private long submitted;
 
@@ -159,7 +160,7 @@ public final class QuantumItemDoctor {
             runTaskTimer(Networks.getInstance(), 1L, 1L);
             active = this;
             if (approved != null && !approved.bulk) {
-                run(); // Keep the single-store compare and publication in the command tick.
+                run(); // A lore confirmation first requests the original stored bytes off-thread.
                 return;
             }
             sender.sendMessage(approved == null ? "Quantum bulk preview started. No writes."
@@ -203,7 +204,7 @@ public final class QuantumItemDoctor {
                             skipped++;
                             continue;
                         }
-                        State state = inspect(loc, cache, false);
+                        State state = inspect(loc, cache, false, null);
                         long size = state.payloadBytes();
                         if (size > MAX_BYTES - retained) {
                             deferred++;
@@ -218,13 +219,40 @@ public final class QuantumItemDoctor {
             }
         }
 
+        // Poll from the server thread. Never carry a cache monitor over a database read.
+        private byte[][] originalSlots(State state) {
+            require("Storage changed. Preview again.", Bukkit.getOnlinePlayers().isEmpty() && state.revisionsMatch(0, 0));
+            if (reading == null) {
+                try {
+                    var controller = Slimefun.getDatabaseManager().getBlockDataController();
+                    Method read = controller.getClass().getMethod("readQuantumLoreAsync", SlimefunBlockData.class);
+                    reading = (CompletableFuture<?>) read.invoke(controller, state.data);
+                    require("No inventory read receipt.", reading != null);
+                    submitted = System.nanoTime();
+                    return null;
+                } catch (ReflectiveOperationException failure) {
+                    throw new Refused("Original Quantum inventory unavailable. Check the Legacy build.");
+                }
+            }
+            if (!reading.isDone()) {
+                require("Inventory read timed out. Nothing written.", System.nanoTime() - submitted < SAVE_TIMEOUT_NANOS);
+                return null;
+            }
+            require("Inventory read failed. Nothing written.", !reading.isCompletedExceptionally());
+            if (reading.resultNow() instanceof byte[][] slots && slots.length == 2
+                && slots[0] != null && slots[1] != null) return slots;
+            throw new Refused("Incomplete Quantum inventory. Nothing written.");
+        }
+
         private void applyOne() {
-            Entry entry = approved.entries.get(processed++);
+            Entry entry = approved.entries.get(processed);
             State state = entry.state;
             try {
+                byte[][] saved = state.lore ? originalSlots(state) : null;
+                if (state.lore && saved == null) return;
                 synchronized (state.cache) {
                     require("Cache changed.", entry.location.isWorldLoaded() && getCaches().get(entry.location) == state.cache);
-                    State current = inspect(entry.location, state.cache, state.lore);
+                    State current = inspect(entry.location, state.cache, state.lore, saved);
                     require(approved.bulk ? "Storage changed." : "Quantum storage changed. Preview again.",
                         current.matches(state));
                     // Resolve the optional Legacy contract before touching either live copy.
@@ -233,7 +261,10 @@ public final class QuantumItemDoctor {
                     publish(entry.location, current);
                     // After submission we must never restore a snapshot over a later transfer.
                     try {
-                        saving = (CompletableFuture<?>) save.invoke(controller, current.data);
+                        saving = (CompletableFuture<?>) (state.lore
+                            ? save.invoke(controller, current.data, saved)
+                            : save.invoke(controller, current.data));
+                        processed++;
                         if (saving == null) throw new IllegalStateException("Missing save receipt");
                         submitted = System.nanoTime();
                     } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
@@ -241,6 +272,7 @@ public final class QuantumItemDoctor {
                     }
                 }
             } catch (Refused failure) {
+                processed++;
                 skipped++;
                 if (!approved.bulk) {
                     reset();
@@ -353,7 +385,7 @@ public final class QuantumItemDoctor {
     }
 
     @SuppressWarnings("UnstableApiUsage")
-    private static State inspect(Location loc, QuantumCache cache, boolean lore) {
+    private static State inspect(Location loc, QuantumCache cache, boolean lore, byte[][] saved) {
         if (lore) require("Lore repair requires an empty server. Pause transfers and keep players offline.",
             Bukkit.getOnlinePlayers().isEmpty());
         require("Chunk is not loaded.", loc.isWorldLoaded() && loc.getWorld().isChunkLoaded(loc.getBlockX() >> 4, loc.getBlockZ() >> 4));
@@ -431,9 +463,9 @@ public final class QuantumItemDoctor {
             var controller = Slimefun.getDatabaseManager().getBlockDataController();
             requireSaveSupport(controller, loc, true);
             try {
-                var check = controller.getClass().getMethod("canRepairQuantumLore", SlimefunBlockData.class, ItemStack.class);
+                var check = controller.getClass().getMethod("canRepairQuantumLore", SlimefunBlockData.class, ItemStack.class, byte[][].class);
                 require("Saved display is unsettled or does not match the historical lore conversion.",
-                    Boolean.TRUE.equals(check.invoke(controller, data, nextDisplay)));
+                    Boolean.TRUE.equals(check.invoke(controller, data, nextDisplay, saved)));
             } catch (ReflectiveOperationException failure) {
                 throw new Refused("Verified lore repairs unavailable. Check the Legacy build and saved inventory.");
             }
@@ -476,7 +508,8 @@ public final class QuantumItemDoctor {
     private static Method requireSaveSupport(Object controller, Location loc, boolean lore) {
         try {
             Class<?> type = controller.getClass();
-            Method save = type.getMethod(lore ? "saveQuantumLoreAsync" : "saveCurrentBlockInventoryAsync", SlimefunBlockData.class);
+            Method save = lore ? type.getMethod("saveQuantumLoreAsync", SlimefunBlockData.class, byte[][].class)
+                : type.getMethod("saveCurrentBlockInventoryAsync", SlimefunBlockData.class);
             require("Unsupported save receipt.", save.getReturnType() == CompletableFuture.class);
             require("Inventory recovery is pending.",
                 Boolean.FALSE.equals(type.getMethod("isInventoryMutationBlocked", Location.class).invoke(controller, loc)));
