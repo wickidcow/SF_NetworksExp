@@ -83,6 +83,16 @@ An absent or zero model can become a single positive numeric model. For existing
 
 If the server reports uncertain state, stop transfers and inspect the machine and logs. Preserve backups and avoid retrying until the cache, display and stock agree.
 
+### Restore stacking after the older Quantum lore conversion
+
+Use the matching Legacy core with verified lore repair support. This opt-in operation is limited to a single placed store with a known historical formatting difference. It does not run during ticking, transfers, normal scans or bulk model updates. Translation remains display only.
+
+1. Pause automation, keep players offline and back up the stopped server, including the world and databases. Test a restored copy first. Record the reserve and buffered output separately.
+2. Leave the original output untouched. With the machine loaded, input empty and no viewers, use the local console to run `sf doctor update quantum lore <world> <x> <y> <z>` or `networks doctor quantum lore <world> <x> <y> <z>`.
+3. Check the previewed location, ID, reserve and output. Confirm the single-use token within 60 seconds using `sf doctor update quantum confirm <token>`. Wait for save readback. Restart normally and verify both counts and stacking before resuming transfers.
+
+The existing template must match the current registered item, recipe and actual output in every respect after copying only the lore. Legacy also checks the old display against the exact historical conversion. Unrecognized, customized or missing evidence stays protected. Never insert new stock to create evidence. On an uncertain save, leave access paused, keep backups and investigate on a copy. Do not replay the token or add replacement items.
+
 ### Preview a batch of loaded quantum stores
 
 Use the same backup and idle-machine precautions as for one store. At the local console run `networks doctor quantum bulk world` for a loaded world named `world`, or `networks doctor quantum bulk` for all loaded worlds. The preview inspects up to four caches per tick. Review every listed location, item ID, count and model change. If any proposal is unexpected, let the token expire.

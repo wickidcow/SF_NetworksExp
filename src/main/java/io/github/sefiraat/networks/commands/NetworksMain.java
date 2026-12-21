@@ -940,7 +940,7 @@ public class NetworksMain implements TabExecutor {
             }
             case 3 -> {
                 if (args[0].equalsIgnoreCase("doctor") && args[1].equalsIgnoreCase("quantum")) {
-                    return List.of("bulk", "confirm");
+                    return List.of("bulk", "lore", "confirm");
                 }
                 if (args[0].equalsIgnoreCase("doctor") && args[1].equalsIgnoreCase("repair")) {
                     return List.of("confirm");
