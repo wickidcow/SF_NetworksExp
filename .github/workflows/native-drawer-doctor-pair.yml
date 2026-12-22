@@ -76,7 +76,7 @@ jobs:
       - name: Retrieve the canonical Networks JAR from this same workflow run
         uses: actions/download-artifact@v8
         with:
-          name: SF_Networks1.0.72.jar
+          name: SF_Networks1.0.73.jar
           path: .ci/doctor-pair
       - name: Run actual confirmed Doctor migration and ordinary restart
         run: |
@@ -86,10 +86,10 @@ jobs:
             "https://fill-data.papermc.io/v1/objects/$PAPER_SHA256/paper-$PAPER_BUILD.jar" \
             -o .ci/doctor-pair/paper.jar
           printf '%s  %s\n' "$PAPER_SHA256" .ci/doctor-pair/paper.jar | sha256sum --check
-          NETWORKS_JAR_SHA256="$(sha256sum .ci/doctor-pair/SF_Networks1.0.72.jar | cut -d ' ' -f 1)"
+          NETWORKS_JAR_SHA256="$(sha256sum .ci/doctor-pair/SF_Networks1.0.73.jar | cut -d ' ' -f 1)"
           python scripts/native_drawer_doctor_probe.py \
             --core .ci/doctor-pair/Slimefun-Legacy-doctor.jar \
-            --networks .ci/doctor-pair/SF_Networks1.0.72.jar \
+            --networks .ci/doctor-pair/SF_Networks1.0.73.jar \
             --server .ci/doctor-pair/paper.jar --paper-build "$PAPER_BUILD" \
             --java-home "$JAVA_HOME" --work-dir build/native-drawer-doctor \
             --core-head "$CORE_HEAD" --networks-head "$NETWORKS_HEAD" \

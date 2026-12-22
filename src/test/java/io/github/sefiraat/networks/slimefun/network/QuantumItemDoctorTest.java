@@ -3,9 +3,48 @@ package io.github.sefiraat.networks.slimefun.network;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static org.mockito.Mockito.*;
+
+import org.bukkit.Material;
+import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 
 class QuantumItemDoctorTest {
+    @Test void loreRequiresAnExactStackablePhysicalWitness() {
+        ItemStack old = mock(ItemStack.class);
+        ItemStack fresh = mock(ItemStack.class);
+        ItemStack recipe = mock(ItemStack.class);
+        ItemStack output = mock(ItemStack.class);
+        ItemStack unit = mock(ItemStack.class);
+        byte[] reference = {1, 9};
+        when(old.getType()).thenReturn(Material.DIAMOND);
+        when(fresh.getType()).thenReturn(Material.DIAMOND);
+        when(fresh.isSimilar(recipe)).thenReturn(true);
+        when(recipe.isSimilar(fresh)).thenReturn(true);
+        when(fresh.isSimilar(output)).thenReturn(true);
+        when(output.isSimilar(fresh)).thenReturn(true);
+        when(output.asOne()).thenReturn(unit);
+        when(unit.serializeAsBytes()).thenReturn(reference.clone());
+        when(output.getMaxStackSize()).thenReturn(64);
+        when(output.getAmount()).thenReturn(64);
+        assertTrue(QuantumItemDoctor.verifiedOutput(old, fresh, recipe, output, reference));
+        assertFalse(QuantumItemDoctor.verifiedOutput(old, fresh, recipe, null, reference));
+        assertFalse(QuantumItemDoctor.verifiedOutput(old, fresh, recipe, output, new byte[]{1, 8}));
+        when(output.getAmount()).thenReturn(0, 65);
+        assertFalse(QuantumItemDoctor.verifiedOutput(old, fresh, recipe, output, reference));
+        assertFalse(QuantumItemDoctor.verifiedOutput(old, fresh, recipe, output, reference));
+        when(output.getAmount()).thenReturn(1);
+        when(output.getMaxStackSize()).thenReturn(1);
+        assertFalse(QuantumItemDoctor.verifiedOutput(old, fresh, recipe, output, reference));
+        when(output.getMaxStackSize()).thenReturn(64);
+        when(output.isSimilar(fresh)).thenReturn(false);
+        assertFalse(QuantumItemDoctor.verifiedOutput(old, fresh, recipe, output, reference));
+        when(output.isSimilar(fresh)).thenReturn(true);
+        when(old.isSimilar(fresh)).thenReturn(true);
+        assertFalse(QuantumItemDoctor.verifiedOutput(old, fresh, recipe, output, reference));
+        verify(output, never()).setAmount(anyInt());
+    }
+
     @Test void onlyPositiveExactlyRepresentableModelIdsAreAccepted() {
         assertTrue(QuantumItemDoctor.validTarget(2200308F));
         assertTrue(QuantumItemDoctor.validTarget(1F));
