@@ -4,8 +4,8 @@ plugins {
 }
 
 group = "com.wickidcow.networks"
-version = "1.0.72"
-if (providers.gradleProperty("doctorCandidate").orNull == "true") version = "1.0.72-doctor-test.1"
+version = "1.0.73"
+if (providers.gradleProperty("doctorCandidate").orNull == "true") version = "1.0.73-doctor-test.1"
 val pluginVersion = version.toString()
 
 // The release baseline is paper-api:1.21.11-R0.1-SNAPSHOT. An opt-in

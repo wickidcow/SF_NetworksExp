@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.73 — Quantum Storage stacking recovery
+
+- Restore stacking for a verified historical lore conversion in one placed Quantum Storage at a time. Require a matching recipe, the original buffered output and Legacy's database checks.
+- Refuse uncertain items, busy stores, stale previews and unsupported cores. Leave ordinary scans, bulk model updates and gameplay transfers unchanged.
+- Include the 1.0.72 follow-up that verifies physical InfinityExpansion2 deposits before charging Networks.
+
+See the [backup and recovery procedure](docs/releases/1.0.73.md) before using the repair.
+
 ## 1.0.72 — storage inspection and Quantum Storage model updates
 
 - Compare loaded Quantum Storage, drawer catalogs and six IE2 tiers with registered items. Report alias conflicts and transfer holds without changing storage.

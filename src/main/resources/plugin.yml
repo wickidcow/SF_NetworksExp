@@ -4,7 +4,7 @@ authors:
   - balugaq
   - ytdd9527
   - wickidcow
-description: A modern Networks continuation for Slimefun Legacy, United, and Gugu.
+description: A modern Networks continuation for Slimefun Legacy and Gugu Slimefun.
 main: io.github.sefiraat.networks.Networks
 website: https://github.com/wickidcow/SF_NetworksExp
 version: ${version}
