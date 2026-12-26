@@ -6,7 +6,7 @@ import java.util.function.ToIntFunction;
 import org.bukkit.inventory.meta.TropicalFishBucketMeta;
 
 /** Read-only bridge between packed 1.21.11 variants and independent 26.2+ components. */
-final class TropicalFishMetadataComparison {
+public final class TropicalFishMetadataComparison {
     private static final int PATTERN = 1;
     private static final int BODY_COLOR = 2;
     private static final int PATTERN_COLOR = 4;
@@ -16,7 +16,7 @@ final class TropicalFishMetadataComparison {
 
     private TropicalFishMetadataComparison() {}
 
-    static String difference(TropicalFishBucketMeta first, TropicalFishBucketMeta second) {
+    public static String difference(TropicalFishBucketMeta first, TropicalFishBucketMeta second) {
         return difference(first, second, PRESENCE);
     }
 

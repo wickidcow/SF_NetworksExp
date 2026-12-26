@@ -19,7 +19,6 @@ import java.util.List;
 
 public class ExplosiveToolListener implements Listener {
 
-    @SuppressWarnings("deprecation")
     @EventHandler
     public void onExplosiveBlockBreak(@NotNull ExplosiveToolBreakBlocksEvent event) {
         final List<Block> blocksToRemove = new ArrayList<>();

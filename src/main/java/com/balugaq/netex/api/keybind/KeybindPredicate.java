@@ -9,7 +9,6 @@ import org.jspecify.annotations.NullMarked;
 
 @NullMarked
 @FunctionalInterface
-@SuppressWarnings("deprecation")
 public interface KeybindPredicate extends Function5<Player, Integer, ItemStack, ClickAction, BlockMenu, Boolean> {
     default Boolean apply(Player player, Integer slot, ItemStack itemStack, ClickAction clickAction, BlockMenu menu) {
         return test(player, slot, itemStack, clickAction, menu);

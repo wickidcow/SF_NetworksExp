@@ -119,12 +119,11 @@ public class ItemAmountWrapper extends ItemWrapper {
         return new ItemAmountWrapper(ItemStackUtil.cloneItem(this.getItemStack()), this.amount);
     }
 
-    @SuppressWarnings("deprecation")
     @Override
     public int hashCode() {
         int hash = 31 + this.getItemStack().getType().hashCode();
         hash = hash * 31 + this.amount;
-        hash = hash * 31 + (this.getItemStack().getDurability() & 0xffff);
+        hash = hash * 31 + damageBits(this.getItemStack());
         hash = hash * 31 + (this.getItemMeta() != null ? (this.getItemMeta().hashCode()) : 0);
         return hash;
     }

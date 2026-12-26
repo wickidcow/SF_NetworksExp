@@ -8,6 +8,9 @@ import io.github.bakedlibs.dough.items.CustomItemStack;
 import lombok.Getter;
 import io.github.sefiraat.networks.utils.DisplayNameUtils;
 import net.md_5.bungee.api.ChatColor;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
 import org.bukkit.Color;
 import org.bukkit.Material;
 import org.bukkit.Particle;
@@ -21,39 +24,49 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
-@SuppressWarnings({"deprecation", "DuplicatedCode"}) // Public Bungee ChatColor getter retained for addon compatibility.
+@SuppressWarnings("DuplicatedCode")
 @Getter
 public enum Theme {
-    GOLD(ChatColor.GOLD, Lang.getString("theme.gold")),
-    WHITE(ChatColor.WHITE, Lang.getString("theme.white")),
-    AQUA(ChatColor.AQUA, Lang.getString("theme.aqua")),
-    WARNING(ChatColor.YELLOW, Lang.getString("theme.warning")),
-    ERROR(ChatColor.RED, Lang.getString("theme.error")),
-    NOTICE(ChatColor.WHITE, Lang.getString("theme.notice")),
-    PASSIVE(ChatColor.GRAY, Lang.getString("theme.passive")),
-    SUCCESS(ChatColor.GREEN, Lang.getString("theme.success")),
-    MAIN(ChatColor.of("#21588f"), Lang.getString("theme.main")),
-    CLICK_INFO(ChatColor.of("#e4ed32"), Lang.getString("theme.click_info")),
-    RESEARCH(ChatColor.of("#a60e03"), Lang.getString("theme.research")),
-    CRAFTING(ChatColor.of("#dbcea9"), Lang.getString("theme.crafting")),
-    MACHINE(ChatColor.of("#3295a8"), Lang.getString("theme.machine")),
+    GOLD(NamedTextColor.GOLD, Lang.getString("theme.gold")),
+    WHITE(NamedTextColor.WHITE, Lang.getString("theme.white")),
+    AQUA(NamedTextColor.AQUA, Lang.getString("theme.aqua")),
+    WARNING(NamedTextColor.YELLOW, Lang.getString("theme.warning")),
+    ERROR(NamedTextColor.RED, Lang.getString("theme.error")),
+    NOTICE(NamedTextColor.WHITE, Lang.getString("theme.notice")),
+    PASSIVE(NamedTextColor.GRAY, Lang.getString("theme.passive")),
+    SUCCESS(NamedTextColor.GREEN, Lang.getString("theme.success")),
+    MAIN(TextColor.fromHexString("#21588f"), Lang.getString("theme.main")),
+    CLICK_INFO(TextColor.fromHexString("#e4ed32"), Lang.getString("theme.click_info")),
+    RESEARCH(TextColor.fromHexString("#a60e03"), Lang.getString("theme.research")),
+    CRAFTING(TextColor.fromHexString("#dbcea9"), Lang.getString("theme.crafting")),
+    MACHINE(TextColor.fromHexString("#3295a8"), Lang.getString("theme.machine")),
 
-    TOOL(ChatColor.of("#6b32a8"), Lang.getString("theme.tool")),
-    MECHANISM(ChatColor.of("#3295a8"), Lang.getString("theme.mechanism")),
-    FUEL(ChatColor.of("#112211"), Lang.getString("theme.fuel")),
-    MATERIAL_CLASS(ChatColor.of("#a4c2ba"), Lang.getString("theme.material_class")),
-    RECIPE_TYPE(ChatColor.of("#ffe89c"), Lang.getString("theme.recipe_type")),
+    TOOL(TextColor.fromHexString("#6b32a8"), Lang.getString("theme.tool")),
+    MECHANISM(TextColor.fromHexString("#3295a8"), Lang.getString("theme.mechanism")),
+    FUEL(TextColor.fromHexString("#112211"), Lang.getString("theme.fuel")),
+    MATERIAL_CLASS(TextColor.fromHexString("#a4c2ba"), Lang.getString("theme.material_class")),
+    RECIPE_TYPE(TextColor.fromHexString("#ffe89c"), Lang.getString("theme.recipe_type")),
 
-    GUIDE(ChatColor.of("#444444"), Lang.getString("theme.guide"));
+    GUIDE(TextColor.fromHexString("#444444"), Lang.getString("theme.guide"));
 
     private static final Theme[] cachedValues = values();
-    private final @NotNull ChatColor color;
+    private final @NotNull TextColor textColor;
+    private final @NotNull String prefix;
     private final @NotNull String loreLine;
 
     @ParametersAreNonnullByDefault
-    Theme(ChatColor color, String loreLine) {
-        this.color = color;
+    Theme(TextColor color, String loreLine) {
+        this.textColor = color;
+        // Cache the original section-sign form once, including the full RGB prefix for custom themes.
+        String sample = TextUtil.legacy(Component.text("x", color));
+        this.prefix = sample.substring(0, sample.length() - 1);
         this.loreLine = loreLine;
+    }
+
+    @SuppressWarnings("deprecation") // Public Bungee ChatColor getter retained for addon compatibility.
+    public @NotNull ChatColor getColor() {
+        return textColor instanceof NamedTextColor ? ChatColor.getByChar(prefix.charAt(1))
+            : ChatColor.of(textColor.asHexString().toLowerCase(java.util.Locale.ROOT));
     }
 
     /**
@@ -61,7 +74,7 @@ public enum Theme {
      *
      * @param id        The ID for the new {@link SlimefunItemStack}
      * @param itemStack The vanilla {@link ItemStack} used to base the {@link SlimefunItemStack} on
-     * @param themeType The {@link Theme} {@link ChatColor} to apply to the {@link SlimefunItemStack} name
+     * @param themeType The {@link Theme} {@link TextColor} to apply to the {@link SlimefunItemStack} name
      * @param name      The name to apply to the {@link SlimefunItemStack}
      * @param lore      The lore lines for the {@link SlimefunItemStack}. Lore is book-ended with empty strings.
      * @return Returns the new {@link SlimefunItemStack}
@@ -70,7 +83,7 @@ public enum Theme {
     @ParametersAreNonnullByDefault
     public static SlimefunItemStack themedSlimefunItemStack(
         String id, ItemStack itemStack, Theme themeType, String name, String... lore) {
-        ChatColor passiveColor = Theme.PASSIVE.getColor();
+        String passiveColor = Theme.PASSIVE.prefix;
         List<String> finalLore = new ArrayList<>();
         finalLore.add("");
         for (String s : lore) {
@@ -89,7 +102,7 @@ public enum Theme {
     @ParametersAreNonnullByDefault
     public static SlimefunItemStack themedSlimefunItemStack(
         String id, String texture, Theme themeType, String name, String... lore) {
-        ChatColor passiveColor = Theme.PASSIVE.getColor();
+        String passiveColor = Theme.PASSIVE.prefix;
         List<String> finalLore = new ArrayList<>();
         finalLore.add("");
         for (String s : lore) {
@@ -141,7 +154,7 @@ public enum Theme {
     public static SlimefunItemStack random(
         String id, ItemStack itemStack, Theme themeType, String name, String... lore) {
         String coloredName = TextUtil.colorPseudorandomString(name);
-        ChatColor passiveColor = Theme.PASSIVE.getColor();
+        String passiveColor = Theme.PASSIVE.prefix;
         List<String> finalLore = new ArrayList<>();
         finalLore.add("");
         for (String s : lore) {
@@ -173,7 +186,7 @@ public enum Theme {
     @ParametersAreNonnullByDefault
     public static SlimefunItemStack random(String id, String texture, Theme themeType, String name, String... lore) {
         String coloredName = TextUtil.colorPseudorandomString(name);
-        ChatColor passiveColor = Theme.PASSIVE.getColor();
+        String passiveColor = Theme.PASSIVE.prefix;
         List<String> finalLore = new ArrayList<>();
         finalLore.add("");
         for (String s : lore) {
@@ -188,7 +201,7 @@ public enum Theme {
     public static SlimefunItemStack model(
         String id, ItemStack itemStack, Theme themeType, String name, String... lore) {
         String coloredName = TextUtil.colorPseudorandomString(name);
-        ChatColor passiveColor = Theme.PASSIVE.getColor();
+        String passiveColor = Theme.PASSIVE.prefix;
         List<String> finalLore = new ArrayList<>();
         finalLore.add("");
         for (String s : lore) {
@@ -203,7 +216,7 @@ public enum Theme {
     @ParametersAreNonnullByDefault
     public static SlimefunItemStack model(String id, String texture, Theme themeType, String name, String... lore) {
         String coloredName = TextUtil.colorPseudorandomString(name);
-        ChatColor passiveColor = Theme.PASSIVE.getColor();
+        String passiveColor = Theme.PASSIVE.prefix;
         List<String> finalLore = new ArrayList<>();
         finalLore.add("");
         for (String s : lore) {
@@ -247,14 +260,14 @@ public enum Theme {
     @NotNull
     @ParametersAreNonnullByDefault
     public static String applyThemeToString(Theme themeType, String string) {
-        return themeType.getColor() + string;
+        return themeType.prefix + string;
     }
 
     /**
      * Gets an ItemStack with a pre-populated lore and name with themed colors.
      *
      * @param material  The {@link Material} used to base the {@link ItemStack} on
-     * @param themeType The {@link Theme} {@link ChatColor} to apply to the {@link ItemStack} name
+     * @param themeType The {@link Theme} {@link TextColor} to apply to the {@link ItemStack} name
      * @param name      The name to apply to the {@link ItemStack}
      * @param lore      The lore lines for the {@link ItemStack}. Lore is book-ended with empty strings.
      * @return Returns the new {@link ItemStack}
@@ -262,7 +275,7 @@ public enum Theme {
     @NotNull
     @ParametersAreNonnullByDefault
     public static ItemStack themedItemStack(Material material, Theme themeType, String name, String... lore) {
-        ChatColor passiveColor = Theme.PASSIVE.getColor();
+        String passiveColor = Theme.PASSIVE.prefix;
         List<String> finalLore = new ArrayList<>();
         finalLore.add("");
         for (String s : lore) {
@@ -289,7 +302,7 @@ public enum Theme {
             ? new ArrayList<>()
             : meta.lore().stream().map(TextUtil::legacy).toList();
 
-        ChatColor passiveColor = Theme.PASSIVE.getColor();
+        String passiveColor = Theme.PASSIVE.prefix;
         List<String> finalLore = new ArrayList<>();
         finalLore.add("");
         for (String s : lore) {
@@ -304,10 +317,7 @@ public enum Theme {
     @NotNull
     public Particle.DustOptions getDustOptions(float size) {
         return new Particle.DustOptions(
-            Color.fromRGB(
-                color.getColor().getRed(),
-                color.getColor().getGreen(),
-                color.getColor().getBlue()),
+            Color.fromRGB(textColor.value()),
             size);
     }
 
@@ -321,6 +331,6 @@ public enum Theme {
      */
     @Override
     public String toString() {
-        return this.color.toString();
+        return prefix;
     }
 }

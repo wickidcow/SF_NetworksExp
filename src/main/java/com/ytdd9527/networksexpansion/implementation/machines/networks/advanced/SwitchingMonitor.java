@@ -39,7 +39,7 @@ import org.jetbrains.annotations.Nullable;
 import javax.annotation.ParametersAreNonnullByDefault;
 import java.io.IOException;
 
-@SuppressWarnings({"deprecation", "DuplicatedCode"})
+@SuppressWarnings("DuplicatedCode")
 public class SwitchingMonitor extends NetworkObject implements HangingBlock, Placeable {
     public static final NamespacedKey ORIGINAL = Keys.newKey("switching-monitor-original");
     public static final String SLASH = TextUtil.GRAY + " - " + TextUtil.GREEN + "x";
@@ -75,7 +75,12 @@ public class SwitchingMonitor extends NetworkObject implements HangingBlock, Pla
         String base64 = pdc.get(ORIGINAL, PersistentDataType.STRING);
         if (base64 == null) {
             pdc.remove(ORIGINAL);
-            meta.setDisplayName(removeSuffixAmount(meta.getDisplayName()));
+            var name = meta.displayName();
+            if (name != null) {
+                String original = TextUtil.legacy(name);
+                String restored = removeSuffixAmount(original);
+                if (!original.equals(restored)) meta.displayName(TextUtil.component(restored));
+            }
             clone.setItemMeta(meta);
             return clone;
         } else {
@@ -109,7 +114,7 @@ public class SwitchingMonitor extends NetworkObject implements HangingBlock, Pla
         }
 
         pdc.set(ORIGINAL, PersistentDataType.STRING, DataSource.getBase64String(template));
-        meta.setDisplayName(addSuffixAmount(DisplayNameUtils.getDisplayName(template), amount));
+        meta.displayName(TextUtil.component(addSuffixAmount(DisplayNameUtils.getDisplayName(template), amount)));
         clone.setItemMeta(meta);
         return clone;
     }

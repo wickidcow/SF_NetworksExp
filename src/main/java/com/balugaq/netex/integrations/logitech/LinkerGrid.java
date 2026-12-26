@@ -654,7 +654,6 @@ public class LinkerGrid extends NetworkObject {
         return FILTER;
     }
 
-    @SuppressWarnings("deprecation")
     protected void setFilter(
         @NotNull Player player,
         @NotNull BlockMenu blockMenu,

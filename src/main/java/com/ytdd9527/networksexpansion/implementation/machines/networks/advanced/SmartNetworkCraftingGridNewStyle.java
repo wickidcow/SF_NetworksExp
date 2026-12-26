@@ -310,7 +310,7 @@ public class SmartNetworkCraftingGridNewStyle extends AbstractGridNewStyle imple
         return FILTER;
     }
 
-    @SuppressWarnings({"deprecation", "DataFlowIssue"})
+    @SuppressWarnings("DataFlowIssue")
     private synchronized void tryCraft(BlockMenu menu, Player player, ClickAction action) {
         if (player.getWorld().getNearbyEntities(player.getLocation(), 5, 5, 5).size() >= THRESHOLD) {
             sendFeedback(menu.getLocation(), FeedbackType.TOO_MANY_ENTITIES);

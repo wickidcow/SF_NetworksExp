@@ -100,7 +100,6 @@ public class MainItemGroup extends FlexItemGroup {
         }
     }
 
-    @SuppressWarnings("deprecation")
     @NotNull
     private ChestMenu generateMenu(
         @NotNull Player player,

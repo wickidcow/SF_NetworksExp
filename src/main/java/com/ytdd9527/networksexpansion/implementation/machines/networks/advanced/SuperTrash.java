@@ -104,7 +104,6 @@ public class SuperTrash extends NetworkObject implements RecipeDisplayItem {
         return new SuperTrashBlockMenu(location);
     }
 
-    @SuppressWarnings("deprecation")
     public static class SuperTrashBlockMenu extends BlockMenu {
         public SuperTrashBlockMenu(final Location l) {
             super(ExpansionItems.SUPER_TRASH.PRESET, l);

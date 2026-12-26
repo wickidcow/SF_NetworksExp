@@ -1,5 +1,7 @@
 package io.github.sefiraat.networks.slimefun.network.grid;
 
+import net.kyori.adventure.text.Component;
+import com.ytdd9527.networksexpansion.utils.itemstacks.ItemStackUtil;
 import com.balugaq.netex.api.algorithm.Sorters;
 import com.balugaq.netex.api.enums.FeedbackType;
 import com.balugaq.netex.api.helpers.Icon;
@@ -43,7 +45,6 @@ import org.jetbrains.annotations.Range;
 
 import javax.annotation.ParametersAreNonnullByDefault;
 import java.text.MessageFormat;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -51,7 +52,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
-@SuppressWarnings({"DuplicatedCode", "deprecation"})
+@SuppressWarnings("DuplicatedCode")
 public abstract class AbstractGrid extends NetworkObject {
     protected static final String BS_FILTER_KEY = "filter";
     private static final Map<GridCache.SortOrder, Comparator<? super Map.Entry<ItemStack, Long>>> SORT_MAP =
@@ -134,7 +135,7 @@ public abstract class AbstractGrid extends NetworkObject {
         return List.of(
             "",
             format.format(
-                    new Object[]{Theme.CLICK_INFO.getColor(), Theme.PASSIVE.getColor(), amount},
+                    new Object[]{Theme.CLICK_INFO.getPrefix(), Theme.PASSIVE.getPrefix(), amount},
                     new StringBuffer(),
                     null)
                 .toString());
@@ -161,17 +162,16 @@ public abstract class AbstractGrid extends NetworkObject {
     public ItemStack getFilterStack(@Nullable String filter) {
         if (filter == null) return getFilterStack();
         ItemStack clone = getFilterStack().clone();
-        clone.setLore(List.of(String.format(Lang.getString("messages.normal-operation.grid.filter"), filter)));
+        clone.lore(List.of(TextUtil.component(String.format(Lang.getString("messages.normal-operation.grid.filter"), filter))));
         return clone;
     }
 
     public ItemStack getSortOrderStack(GridCache.SortOrder sortOrder) {
         ItemStack clone = getChangeSortStack().clone();
-        clone.setLore(List.of(sortOrder.getTranslationName()));
+        clone.lore(List.of(TextUtil.component(sortOrder.getTranslationName())));
         return clone;
     }
 
-    @SuppressWarnings("deprecation")
     protected void updateDisplay(@NotNull BlockMenu menu) {
         Location location = menu.getLocation();
 
@@ -245,13 +245,7 @@ public abstract class AbstractGrid extends NetworkObject {
                 if (itemMeta == null) {
                     continue;
                 }
-                final List<String> existingLore = itemMeta.getLore();
-                final List<String> lore = existingLore == null
-                    ? new ArrayList<>()
-                    : new ArrayList<>(existingLore);
-                lore.addAll(getLoreAddition(entry.getValue()));
-
-                itemMeta.setLore(lore);
+                ItemStackUtil.appendLore(itemMeta, getLoreAddition(entry.getValue()));
                 displayStack.setItemMeta(itemMeta);
                 blockMenu.replaceExistingItem(getDisplaySlots()[i], displayStack);
                 blockMenu.addMenuClickHandler(getDisplaySlots()[i], (player, slot, item, action) -> {
@@ -353,7 +347,6 @@ public abstract class AbstractGrid extends NetworkObject {
         }
     }
 
-    @SuppressWarnings("deprecation")
     @ParametersAreNonnullByDefault
     protected synchronized void retrieveItem(
         Player player, @Nullable ItemStack itemStack, ClickAction action, BlockMenu blockMenu) {
@@ -380,14 +373,12 @@ public abstract class AbstractGrid extends NetworkObject {
             return;
         }
 
-        final List<String> cloneLore = cloneMeta.getLore();
+        final List<Component> cloneLore = cloneMeta.lore();
         if (cloneLore == null || cloneLore.size() < 2) {
             return;
         }
 
-        cloneLore.remove(cloneLore.size() - 1);
-        cloneLore.remove(cloneLore.size() - 1);
-        cloneMeta.setLore(cloneLore);
+        cloneMeta.lore(cloneLore.subList(0, cloneLore.size() - 2));
         clone.setItemMeta(cloneMeta);
 
         NetworkRoot root = definition.getNode().getRoot();
@@ -420,7 +411,7 @@ public abstract class AbstractGrid extends NetworkObject {
         updateDisplay(blockMenu);
     }
 
-    @SuppressWarnings({"deprecation", "unused"})
+    @SuppressWarnings("unused")
     @ParametersAreNonnullByDefault
     private void addToInventory(
         Player player, NodeDefinition definition, GridItemRequest request, ClickAction action, BlockMenu menu) {
@@ -432,7 +423,6 @@ public abstract class AbstractGrid extends NetworkObject {
             request.getAmount());
     }
 
-    @SuppressWarnings("deprecation")
     @ParametersAreNonnullByDefault
     private void addToCursor(
         Player player,
@@ -455,7 +445,6 @@ public abstract class AbstractGrid extends NetworkObject {
             request.getAmount());
     }
 
-    @SuppressWarnings("deprecation")
     private boolean canAddMore(
         @NotNull ClickAction action, @NotNull ItemStack cursor, @NotNull GridItemRequest request) {
         return !action.isRightClicked()
@@ -510,7 +499,6 @@ public abstract class AbstractGrid extends NetworkObject {
         return Icon.FILTER_STACK;
     }
 
-    @SuppressWarnings("deprecation")
     public void receiveItem(@NotNull Player player, ClickAction action, @NotNull BlockMenu blockMenu) {
         NodeDefinition definition = NetworkStorage.getNode(blockMenu.getLocation());
         if (definition == null || definition.getNode() == null) {
@@ -529,7 +517,6 @@ public abstract class AbstractGrid extends NetworkObject {
             definition.getNode().getRoot(), blockMenu.getLocation(), player);
     }
 
-    @SuppressWarnings("deprecation")
     public void receiveItem(
         @NotNull Player player, ItemStack itemStack, ClickAction action, @NotNull BlockMenu blockMenu) {
         NodeDefinition definition = NetworkStorage.getNode(blockMenu.getLocation());
@@ -548,7 +535,7 @@ public abstract class AbstractGrid extends NetworkObject {
         receiveItem(definition.getNode().getRoot(), player, itemStack, action, blockMenu);
     }
 
-    @SuppressWarnings({"deprecation", "unused"})
+    @SuppressWarnings("unused")
     public void receiveItem(
         @NotNull NetworkRoot root,
         Player player,
@@ -576,7 +563,6 @@ public abstract class AbstractGrid extends NetworkObject {
         NetworkTransferUtils.movePlayerCursorIntoNetwork(root, blockMenu.getLocation(), player);
     }
 
-    @SuppressWarnings("deprecation")
     public void receiveItem(
         @NotNull NetworkRoot root,
         Player player,

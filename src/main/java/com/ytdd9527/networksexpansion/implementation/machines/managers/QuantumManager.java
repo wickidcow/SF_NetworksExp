@@ -252,7 +252,7 @@ public class QuantumManager extends NetworkObject {
         final MessageFormat format =
             new MessageFormat(Lang.getString("messages.normal-operation.grid.item_amount"), Locale.ROOT);
         return format.format(
-                new Object[]{Theme.CLICK_INFO.getColor(), Theme.PASSIVE.getColor(), long1},
+                new Object[]{Theme.CLICK_INFO.getPrefix(), Theme.PASSIVE.getPrefix(), long1},
                 new StringBuffer(),
                 null)
             .toString();

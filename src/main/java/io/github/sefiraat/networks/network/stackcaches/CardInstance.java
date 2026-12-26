@@ -1,5 +1,7 @@
 package io.github.sefiraat.networks.network.stackcaches;
 
+import java.util.ArrayList;
+import net.kyori.adventure.text.Component;
 import com.balugaq.netex.utils.Lang;
 import com.ytdd9527.networksexpansion.utils.TextUtil;
 import io.github.sefiraat.networks.utils.Theme;
@@ -61,14 +63,12 @@ public class CardInstance extends ItemStackCache {
         this.amount = this.amount - amount;
     }
 
-    @SuppressWarnings("deprecation")
     public void updateLore(@NotNull ItemMeta itemMeta) {
-        List<String> lore = itemMeta.getLore();
-        if (lore == null) {
-            return;
-        }
-        lore.set(10, getLoreLine());
-        itemMeta.setLore(lore);
+        List<Component> existing = itemMeta.lore();
+        if (existing == null || existing.size() <= 10) return;
+        List<Component> lore = new ArrayList<>(existing);
+        lore.set(10, TextUtil.component(getLoreLine()));
+        itemMeta.lore(lore);
     }
 
     public @NotNull String getLoreLine() {

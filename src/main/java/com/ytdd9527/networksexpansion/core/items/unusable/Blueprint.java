@@ -1,5 +1,6 @@
 package com.ytdd9527.networksexpansion.core.items.unusable;
 
+import com.ytdd9527.networksexpansion.utils.TextUtil;
 import com.balugaq.netex.api.interfaces.CraftTyped;
 import com.balugaq.netex.utils.Lang;
 import io.github.sefiraat.networks.network.stackcaches.BlueprintInstance;
@@ -29,7 +30,6 @@ public class Blueprint extends UnusableSlimefunItem implements DistinctiveItem, 
         super(itemGroup, item, recipeType, recipe);
     }
 
-    @SuppressWarnings("deprecation")
     @ParametersAreNonnullByDefault
     public static void setBlueprint(ItemStack blueprint, ItemStack[] recipe, ItemStack output) {
         final ItemMeta itemMeta = blueprint.getItemMeta();
@@ -55,7 +55,7 @@ public class Blueprint extends UnusableSlimefunItem implements DistinctiveItem, 
 
         lore.add(Theme.PASSIVE + "- " + DisplayNameUtils.getDisplayName(output));
 
-        itemMeta.setLore(lore);
+        itemMeta.lore(TextUtil.components(lore));
 
         blueprint.setItemMeta(itemMeta);
     }

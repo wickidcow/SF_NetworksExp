@@ -1,5 +1,6 @@
 package com.ytdd9527.networksexpansion.implementation.machines.networks.advanced;
 
+import com.ytdd9527.networksexpansion.utils.itemstacks.ItemStackUtil;
 import com.balugaq.netex.api.enums.FeedbackType;
 import com.balugaq.netex.api.helpers.Icon;
 import com.balugaq.netex.api.interfaces.HangingBlock;
@@ -126,7 +127,6 @@ public class HangingGridNewStyle extends NetworkGridNewStyle implements HangingB
                 new GridCache(0, 0, GridCache.SortOrder.ALPHABETICAL));
     }
 
-    @SuppressWarnings("deprecation")
     protected void updateDisplay(
         @NotNull BlockMenu blockMenu, @NotNull Location attachon, @NotNull BlockFace attachSide) {
         // No viewer - lets not bother updating
@@ -196,15 +196,7 @@ public class HangingGridNewStyle extends NetworkGridNewStyle implements HangingB
                     if (itemMeta == null) {
                         continue;
                     }
-                    List<String> lore = itemMeta.getLore();
-
-                    if (lore == null) {
-                        lore = getLoreAddition(entry.getValue());
-                    } else {
-                        lore.addAll(getLoreAddition(entry.getValue()));
-                    }
-
-                    itemMeta.setLore(lore);
+                    ItemStackUtil.appendLore(itemMeta, getLoreAddition(entry.getValue()));
                     displayStack.setItemMeta(itemMeta);
                     blockMenu.replaceExistingItem(getDisplaySlots()[i], displayStack);
                     blockMenu.addMenuClickHandler(getDisplaySlots()[i], (player, slot, item, action) -> {
@@ -254,15 +246,7 @@ public class HangingGridNewStyle extends NetworkGridNewStyle implements HangingB
                     if (itemMeta == null) {
                         continue;
                     }
-                    List<String> lore = itemMeta.getLore();
-
-                    if (lore == null) {
-                        lore = getHistoryLoreAddition();
-                    } else {
-                        lore.addAll(getHistoryLoreAddition());
-                    }
-
-                    itemMeta.setLore(lore);
+                    ItemStackUtil.appendLore(itemMeta, getHistoryLoreAddition());
                     displayStack.setItemMeta(itemMeta);
                     blockMenu.replaceExistingItem(getDisplaySlots()[i], displayStack);
                     blockMenu.addMenuClickHandler(getDisplaySlots()[i], (player, slot, item, action) -> {
@@ -290,7 +274,6 @@ public class HangingGridNewStyle extends NetworkGridNewStyle implements HangingB
         sendFeedback(blockMenu.getLocation(), FeedbackType.WORKING);
     }
 
-    @SuppressWarnings("deprecation")
     protected void setFilter(
         @NotNull Player player,
         @NotNull BlockMenu blockMenu,
@@ -489,7 +472,6 @@ public class HangingGridNewStyle extends NetworkGridNewStyle implements HangingB
         return loc;
     }
 
-    @SuppressWarnings("deprecation")
     public void receiveItem(
         @NotNull Player player,
         ClickAction action,
@@ -513,7 +495,6 @@ public class HangingGridNewStyle extends NetworkGridNewStyle implements HangingB
             definition.getNode().getRoot(), blockMenu.getLocation(), player);
     }
 
-    @SuppressWarnings("deprecation")
     public void receiveItem(
         @NotNull Player player,
         ItemStack itemStack,
@@ -537,7 +518,7 @@ public class HangingGridNewStyle extends NetworkGridNewStyle implements HangingB
         receiveItem(definition.getNode().getRoot(), player, itemStack, action, blockMenu, attachon, attachSide);
     }
 
-    @SuppressWarnings({"deprecation", "unused"})
+    @SuppressWarnings("unused")
     public void receiveItem(
         @NotNull NetworkRoot root,
         Player player,

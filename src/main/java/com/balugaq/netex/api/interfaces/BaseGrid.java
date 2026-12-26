@@ -25,7 +25,6 @@ import org.jspecify.annotations.NullMarked;
 import java.util.HashMap;
 import java.util.Map;
 
-@SuppressWarnings("deprecation")
 @NullMarked
 public interface BaseGrid {
     Map<String, Keybinds> KEYBINDS = new HashMap<>();

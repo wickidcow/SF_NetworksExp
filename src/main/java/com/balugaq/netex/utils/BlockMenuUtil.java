@@ -464,7 +464,7 @@ public class BlockMenuUtil {
         @Range(from = 0, to = 53) final int slot,
         @Range(from = 0, to = 64) final int amount,
         final boolean replaceConsumables) {
-        if (amount == 0 || slot < 0 || slot >= blockMenu.getSize()) {
+        if (amount <= 0 || slot < 0 || slot >= blockMenu.getSize()) {
             return;
         }
 
@@ -472,8 +472,16 @@ public class BlockMenuUtil {
         if (item == null || item.getType() == Material.AIR) {
             return;
         }
+        if (replaceConsumables) {
+            Material remainder = ItemStackUtil.consumableRemainder(item);
+            if (remainder != null) {
+                // Replacing a single bucket or bottle changes the material without reducing the count.
+                blockMenu.replaceExistingItem(slot, item.withType(remainder));
+                return;
+            }
+        }
         final int before = item.getAmount();
-        ItemStackUtil.consumeItem(item, amount, replaceConsumables);
+        ItemStackUtil.consumeItem(item, amount, false);
         if (item.getAmount() != before) {
             blockMenu.markDirty();
         }

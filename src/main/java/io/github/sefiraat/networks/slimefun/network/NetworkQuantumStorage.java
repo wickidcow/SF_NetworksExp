@@ -34,7 +34,6 @@ import lombok.Getter;
 import lombok.Setter;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
 import me.mrCookieSlime.Slimefun.Objects.handlers.BlockTicker;
-import me.mrCookieSlime.Slimefun.api.BlockStorage;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenuPreset;
 import me.mrCookieSlime.Slimefun.api.item_transport.ItemTransportFlow;
@@ -62,7 +61,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-@SuppressWarnings({"deprecation", "DuplicatedCode"})
+@SuppressWarnings("DuplicatedCode")
 public class NetworkQuantumStorage extends SpecialSlimefunItem implements DistinctiveItem {
     public static final long MAX_AMOUNT = 140_737_488_355_328L; // 1L << 47
     public static final String BS_AMOUNT = "stored_amount";
@@ -809,8 +808,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
         final boolean voidExcess = Boolean.parseBoolean(voidString);
         long maxAmount = this.maxAmount;
         if (this.supportsCustomMaxAmount) {
-            final String customMaxAmountString =
-                BlockStorage.getLocationInfo(blockMenu.getLocation(), BS_CUSTOM_MAX_AMOUNT);
+            final String customMaxAmountString = blockData.getData(BS_CUSTOM_MAX_AMOUNT);
             maxAmount = parseStoredLong(customMaxAmountString, this.maxAmount, 1L, this.maxAmount);
         }
         final ItemStack itemStack = blockMenu.getItemInSlot(ITEM_SLOT);

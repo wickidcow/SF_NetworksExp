@@ -95,7 +95,6 @@ public abstract class AbstractManualCrafter extends SpecialSlimefunItem implemen
                 return new int[0];
             }
 
-            @SuppressWarnings("deprecation")
             @Override
             public void newInstance(@NotNull BlockMenu menu, @NotNull Block b) {
                 menu.addMenuClickHandler(getHandleSlot(), (p, slot, item, action) -> {
@@ -349,7 +348,6 @@ public abstract class AbstractManualCrafter extends SpecialSlimefunItem implemen
 
     public abstract Map<Integer, ItemStack> getBackgrounds();
 
-    @SuppressWarnings("deprecation")
     public abstract @Nullable Map<Integer, ChestMenu.MenuClickHandler> getMenuClickHandlers();
 
     public abstract BlockPlaceHandler getMachineBlockPlaceHandler();

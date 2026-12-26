@@ -32,7 +32,7 @@ import io.github.sefiraat.networks.utils.datatypes.PersistentQuantumStorageType;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
-import org.bukkit.ChatColor;
+import com.ytdd9527.networksexpansion.utils.TextUtil;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -54,7 +54,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-@SuppressWarnings({"deprecation", "DuplicatedCode"})
+@SuppressWarnings("DuplicatedCode")
 public class NetworksMain implements TabExecutor {
     public NetworksMain() {
     }
@@ -184,7 +184,7 @@ public class NetworksMain implements TabExecutor {
         }
 
         clone.setAmount(amount);
-        data.depositItemStack(clone, false);
+        data.depositItemStack0(targetLocation, clone, false);
         NetworksDrawer.setStorageData(targetLocation, data);
         player.sendMessage(Lang.getString("messages.commands.updated-drawer"));
     }
@@ -228,7 +228,7 @@ public class NetworksMain implements TabExecutor {
         }
 
         clone.setAmount(1);
-        data.requestItem(new ItemRequest(clone, amount));
+        data.requestItem0(targetLocation, new ItemRequest(clone, amount));
         NetworksDrawer.setStorageData(targetLocation, data);
         player.sendMessage(Lang.getString("messages.commands.updated-drawer"));
     }
@@ -338,7 +338,7 @@ public class NetworksMain implements TabExecutor {
             return;
         }
 
-        final List<ItemContainer> stored = data.getStoredItems();
+        final List<ItemContainer> stored = data.copyStoredItems();
         if (slot >= stored.size()) {
             player.sendMessage(String.format(Lang.getString("messages.commands.invalid-slot"), stored.size() - 1));
         } else {
@@ -750,7 +750,7 @@ public class NetworksMain implements TabExecutor {
                             if (sf == null) {
                                 return Map.entry(e.getKey().toString(), e.getValue());
                             }
-                            return Map.entry(ChatColor.translateAlternateColorCodes('&', sf.getItemName()), e.getValue());
+                            return Map.entry(TextUtil.color(sf.getItemName()), e.getValue());
                         }).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
                         for (Map.Entry<String, Integer> entry : formatted.entrySet()) {
                             player.sendMessage(entry.getKey() + ": " + entry.getValue());
@@ -777,15 +777,15 @@ public class NetworksMain implements TabExecutor {
         String action = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "status";
         if (action.equals("status")) {
             CompatibilityReport compatibility = Networks.getCompatibilityReport();
-            sender.sendMessage(ChatColor.GOLD + "Networks Doctor");
+            sender.sendMessage(TextUtil.GOLD + "Networks Doctor");
             if (compatibility != null) {
-                sender.sendMessage(ChatColor.GRAY + "Core: " + ChatColor.YELLOW
+                sender.sendMessage(TextUtil.GRAY + "Core: " + TextUtil.YELLOW
                     + compatibility.getCoreVariant().getDisplayName() + ' ' + compatibility.getCoreVersion());
-                sender.sendMessage(ChatColor.GRAY + "Runtime: " + ChatColor.YELLOW + "Minecraft "
+                sender.sendMessage(TextUtil.GRAY + "Runtime: " + TextUtil.YELLOW + "Minecraft "
                     + compatibility.getMinecraftVersion() + ", Java " + compatibility.getJavaFeature());
             }
-            sender.sendMessage(ChatColor.GRAY + "Use " + ChatColor.YELLOW + "/networks doctor scan, /networks doctor items"
-                + ChatColor.GRAY + " or " + ChatColor.YELLOW + "/networks doctor repair confirm");
+            sender.sendMessage(TextUtil.GRAY + "Use " + TextUtil.YELLOW + "/networks doctor scan, /networks doctor items"
+                + TextUtil.GRAY + " or " + TextUtil.YELLOW + "/networks doctor repair confirm");
             return true;
         }
 
@@ -803,25 +803,25 @@ public class NetworksMain implements TabExecutor {
             repair = false;
         } else if (action.equals("repair") || action.equals("fix")) {
             if (args.length < 3 || !args[2].equalsIgnoreCase("confirm")) {
-                sender.sendMessage(ChatColor.YELLOW + "Back up the server first, then run:");
-                sender.sendMessage(ChatColor.GOLD + "/networks doctor repair confirm");
+                sender.sendMessage(TextUtil.YELLOW + "Back up the server first, then run:");
+                sender.sendMessage(TextUtil.GOLD + "/networks doctor repair confirm");
                 return true;
             }
             repair = true;
         } else {
-            sender.sendMessage(ChatColor.YELLOW + "Usage: /networks doctor [status|scan|items|quantum|repair confirm]");
+            sender.sendMessage(TextUtil.YELLOW + "Usage: /networks doctor [status|scan|items|quantum|repair confirm]");
             return true;
         }
 
         NetworksDoctorReport report = NetworksDoctor.run(repair);
-        sender.sendMessage(ChatColor.GOLD + "Networks Doctor " + (repair ? "repair" : "scan") + " complete");
-        sender.sendMessage(ChatColor.GRAY + "Scanned: " + ChatColor.YELLOW + report.getScannedEntries()
-            + ChatColor.DARK_GRAY + " | " + ChatColor.GRAY + "Issues: " + ChatColor.YELLOW + report.getIssuesFound()
-            + ChatColor.DARK_GRAY + " | " + ChatColor.GRAY + "Repaired: " + ChatColor.GREEN
+        sender.sendMessage(TextUtil.GOLD + "Networks Doctor " + (repair ? "repair" : "scan") + " complete");
+        sender.sendMessage(TextUtil.GRAY + "Scanned: " + TextUtil.YELLOW + report.getScannedEntries()
+            + TextUtil.DARK_GRAY + " | " + TextUtil.GRAY + "Issues: " + TextUtil.YELLOW + report.getIssuesFound()
+            + TextUtil.DARK_GRAY + " | " + TextUtil.GRAY + "Repaired: " + TextUtil.GREEN
             + report.getRepairedEntries()
-            + ChatColor.DARK_GRAY + " | " + ChatColor.GRAY + "Failures: " + ChatColor.RED + report.getFailures());
+            + TextUtil.DARK_GRAY + " | " + TextUtil.GRAY + "Failures: " + TextUtil.RED + report.getFailures());
         for (String detail : report.getDetails()) {
-            sender.sendMessage(ChatColor.DARK_GRAY + " - " + ChatColor.GRAY + detail);
+            sender.sendMessage(TextUtil.DARK_GRAY + " - " + TextUtil.GRAY + detail);
         }
         if (!repair) StorageItemScan.start(sender);
         return true;

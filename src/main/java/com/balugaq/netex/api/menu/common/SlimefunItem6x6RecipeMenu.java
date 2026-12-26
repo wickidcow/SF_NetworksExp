@@ -30,7 +30,7 @@ import java.util.List;
  * @author Final_ROOT
  * @since 2.0
  */
-@SuppressWarnings({"deprecation", "DuplicatedCode"})
+@SuppressWarnings("DuplicatedCode")
 public class SlimefunItem6x6RecipeMenu extends ChestMenu {
     private final int BACK_SLOT = 1;
     private final int RECIPE_TYPE = 10;
@@ -130,7 +130,7 @@ public class SlimefunItem6x6RecipeMenu extends ChestMenu {
                         Lang.getString("messages.guide.click-to-research"),
                         "",
                         Lang.getString("messages.guide.cost")
-                            + research.getCost()
+                            + research.getLevelCost()
                             + Lang.getString("messages.guide.cost-level"));
                 }
             }
@@ -234,7 +234,7 @@ public class SlimefunItem6x6RecipeMenu extends ChestMenu {
                                 Lang.getString("messages.guide.click-to-research"),
                                 "",
                                 Lang.getString("messages.guide.cost")
-                                    + research.getCost()
+                                    + research.getLevelCost()
                                     + Lang.getString("messages.guide.cost-level"));
                         }
                     }

@@ -214,7 +214,6 @@ public class NetworkCraftingGridNewStyle extends AbstractGridNewStyle implements
         return FILTER;
     }
 
-    @SuppressWarnings("deprecation")
     private synchronized void tryCraft(
         @NotNull BlockMenu menu, @NotNull Player player, @NotNull ClickAction action) {
         int times = action.isRightClicked() ? 64 : 1;
