@@ -1,7 +1,6 @@
 package io.github.sefiraat.networks.slimefun.network;
 
 import com.balugaq.netex.api.enums.FeedbackType;
-import com.balugaq.netex.api.enums.MinecraftVersion;
 import com.balugaq.netex.api.interfaces.SoftCellBannable;
 import com.balugaq.netex.utils.Lang;
 import com.bgsoftware.wildchests.api.WildChestsAPI;
@@ -28,7 +27,6 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.PotionMeta;
-import org.bukkit.potion.PotionData;
 import org.bukkit.potion.PotionType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -69,7 +67,6 @@ public class NetworkVanillaGrabber extends NetworkDirectional implements SoftCel
         }
     }
 
-    @SuppressWarnings("removal")
     private void tryGrabItem(@NotNull BlockMenu blockMenu) {
 
         final ItemStack itemInSlot = blockMenu.getItemInSlot(OUTPUT_SLOT);
@@ -163,23 +160,12 @@ public class NetworkVanillaGrabber extends NetworkDirectional implements SoftCel
                     continue;
                 }
 
-                if (stack.getItemMeta() instanceof PotionMeta potionMeta) {
-                    if (Networks.getInstance().getMCVersion().isAtLeast(MinecraftVersion.V1_20_5)) {
-                        if (potionMeta.getBasePotionType() != PotionType.WATER) {
-                            grabInventoryItem(blockMenu, inventory, slot);
-                            break;
-                        }
-                    } else {
-                        PotionData bpd = potionMeta.getBasePotionData();
-                        if (bpd != null && bpd.getType() != PotionType.WATER) {
-                            grabInventoryItem(blockMenu, inventory, slot);
-                            break;
-                        }
-                    }
-                } else {
-                    grabInventoryItem(blockMenu, inventory, slot);
-                    break;
+                if (stack.getItemMeta() instanceof PotionMeta potionMeta
+                    && potionMeta.getBasePotionType() == PotionType.WATER) {
+                    continue;
                 }
+                grabInventoryItem(blockMenu, inventory, slot);
+                break;
             }
         } else {
             for (int slot = 0; slot < inventory.getSize(); slot++) {

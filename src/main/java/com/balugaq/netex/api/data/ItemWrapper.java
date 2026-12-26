@@ -2,6 +2,7 @@ package com.balugaq.netex.api.data;
 
 import com.ytdd9527.networksexpansion.utils.itemstacks.ItemStackUtil;
 import io.github.thebusybiscuit.slimefun4.utils.itemstack.ItemStackWrapper;
+import io.papermc.paper.datacomponent.DataComponentTypes;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -129,12 +130,16 @@ public class ItemWrapper {
         return new ItemWrapper(ItemStackUtil.getCleanItem(this.itemStack));
     }
 
-    @SuppressWarnings("deprecation")
+    // Keep the historical unsigned-short contribution and read the live stack, not a stale metadata cache.
+    static int damageBits(@NotNull ItemStack stack) {
+        return stack.getDataOrDefault(DataComponentTypes.DAMAGE, 0) & 0xffff;
+    }
+
     @Override
     public int hashCode() {
         int hash = 31 + this.itemStack.getType().hashCode();
         hash = hash * 31 + this.itemStack.getAmount();
-        hash = hash * 31 + (this.itemStack.getDurability() & 0xffff);
+        hash = hash * 31 + damageBits(this.itemStack);
         hash = hash * 31 + (this.itemMeta != null ? (this.itemMeta.hashCode()) : 0);
         return hash;
     }

@@ -1,11 +1,11 @@
 package io.github.sefiraat.networks.utils;
-
 import com.balugaq.netex.api.enums.MinecraftVersion;
 import com.balugaq.netex.utils.DataComponentsCache;
 import com.ytdd9527.networksexpansion.utils.itemstacks.ItemStackUtil;
 import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.network.stackcaches.ItemStackCache;
-import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.sefiraat.networks.compatibility.ItemMetadataCompatibility;
+import com.ytdd9527.networksexpansion.implementation.machines.manual.TropicalFishMetadataComparison;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.data.persistent.PersistentDataAPI;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import lombok.experimental.UtilityClass;
@@ -13,7 +13,6 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Material;
 import org.bukkit.Tag;
-import org.bukkit.entity.LivingEntity;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ArmorMeta;
 import org.bukkit.inventory.meta.AxolotlBucketMeta;
@@ -43,14 +42,12 @@ import org.bukkit.inventory.meta.TropicalFishBucketMeta;
 import org.bukkit.inventory.meta.WritableBookMeta;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
 import javax.annotation.ParametersAreNonnullByDefault;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 
-@SuppressWarnings("deprecation")
+
 @UtilityClass
 public class StackUtils {
     private static final boolean FORCE_CHECK_LORE = Networks.getConfigManager().isForceCheckLore();
@@ -166,160 +163,13 @@ public class StackUtils {
             return itemStack.isSimilar(cache.getItemStack());
         }
 
-        // Use DataComponent API
-        if (IS_1_21_4) {
-            return itemsMatchModern(ItemStackUtil.asCraftItemStack(cache.getItemStack()), ItemStackUtil.asCraftItemStack(itemStack), checkLore, checkCustomModelId);
-        }
-
-        // below 1.21.4
-
-        // If either item does not have a meta then either a mismatch or both without meta = vanilla
-        if (!itemStack.hasItemMeta() || !cache.getItemStack().hasItemMeta()) {
-            return itemStack.hasItemMeta() == cache.getItemStack().hasItemMeta();
-        }
-
-        // Now we need to compare meta's directly - cache is already out, but let's fetch the 2nd meta also
-        final ItemMeta itemMeta = itemStack.getItemMeta();
-        final ItemMeta cachedMeta = cache.getItemMeta();
-
-        if (itemMeta == null || cachedMeta == null) {
-            return itemMeta == cachedMeta;
-        }
-
-        // ItemMetas are different types and cannot match
-        if (!itemMeta.getClass().equals(cachedMeta.getClass())) {
-            return false;
-        }
-
-        // Quick meta-extension escapes
-        if (canQuickEscapeMetaVariant(itemMeta, cachedMeta)) {
-            return false;
-        }
-
-        // Has a display name (checking the name occurs later)
-        if (itemMeta.hasDisplayName() != cachedMeta.hasDisplayName()) {
-            return false;
-        }
-
-        // PDCs don't match
-        if (!itemMeta.getPersistentDataContainer().equals(cachedMeta.getPersistentDataContainer())) {
-            return false;
-        }
-
-        // Make sure enchantments match
-        if (!itemMeta.getEnchants().equals(cachedMeta.getEnchants())) {
-            return false;
-        }
-
-        // Check item flags
-        if (!itemMeta.getItemFlags().equals(cachedMeta.getItemFlags())) {
-            return false;
-        }
-
-        // Check the attribute modifiers
-        final boolean hasAttributeOne = itemMeta.hasAttributeModifiers();
-        final boolean hasAttributeTwo = cachedMeta.hasAttributeModifiers();
-        if (hasAttributeOne) {
-            if (!hasAttributeTwo
-                || !Objects.equals(itemMeta.getAttributeModifiers(), cachedMeta.getAttributeModifiers())) {
-                return false;
-            }
-        } else if (hasAttributeTwo) {
-            return false;
-        }
-
-        if (IS_1_20_5) {
-            // Check if fire-resistant
-            if (itemMeta.isFireResistant() != cachedMeta.isFireResistant()) {
-                return false;
-            }
-
-            // Check if unbreakable
-            if (itemMeta.isUnbreakable() != cachedMeta.isUnbreakable()) {
-                return false;
-            }
-
-            // Check if hide tooltip
-            if (itemMeta.isHideTooltip() != cachedMeta.isHideTooltip()) {
-                return false;
-            }
-
-            // Check rarity
-            final boolean hasRarityOne = itemMeta.hasRarity();
-            final boolean hasRarityTwo = cachedMeta.hasRarity();
-            if (hasRarityOne) {
-                if (!hasRarityTwo || itemMeta.getRarity() != cachedMeta.getRarity()) {
-                    return false;
-                }
-            } else if (hasRarityTwo) {
-                return false;
-            }
-
-            // Check food components
-            if (itemMeta.hasFood() && cachedMeta.hasFood()) {
-                if (!Objects.equals(itemMeta.getFood(), cachedMeta.getFood())) {
-                    return false;
-                }
-            } else if (itemMeta.hasFood() != cachedMeta.hasFood()) {
-                return false;
-            }
-
-            // Check tool components
-            if (itemMeta.hasTool() && cachedMeta.hasTool()) {
-                if (!Objects.equals(itemMeta.getTool(), cachedMeta.getTool())) {
-                    return false;
-                }
-            } else if (itemMeta.hasTool() != cachedMeta.hasTool()) {
-                return false;
-            }
-
-            if (IS_1_21) {
-                // Check jukebox playable
-                if (itemMeta.hasJukeboxPlayable() && cachedMeta.hasJukeboxPlayable()) {
-                    if (!Objects.equals(itemMeta.getJukeboxPlayable(), cachedMeta.getJukeboxPlayable())) {
-                        return false;
-                    }
-                } else if (itemMeta.hasJukeboxPlayable() != cachedMeta.hasJukeboxPlayable()) {
-                    return false;
-                }
-            }
-        }
-
-        // Check the lore. Either side may be an item type that requires strict lore comparison.
-        if (shouldCompareLore(itemStack, checkLore) || shouldCompareLore(cache.getItemStack(), checkLore)) {
-            if (itemMeta.hasLore() && cachedMeta.hasLore()) {
-                // Bukkit automatically handled unset style in lore, so it always downs to correct results.
-                if (!Objects.equals(itemMeta.getLore(), cachedMeta.getLore())) {
-                    return false;
-                }
-            } else if (itemMeta.hasLore() != cachedMeta.hasLore()) {
-                return false;
-            }
-        }
-
-        // Slimefun ID check no need to worry about distinction, covered in PDC + lore
-        final Optional<String> optionalStackId1 = Slimefun.getItemDataService().getItemData(itemMeta);
-        final Optional<String> optionalStackId2 = Slimefun.getItemDataService().getItemData(cachedMeta);
-        if (optionalStackId1.isPresent() != optionalStackId2.isPresent()) {
-            return false;
-        }
-        if (optionalStackId1.isPresent()) {
-            if (optionalStackId1.get().equals(optionalStackId2.get())) {
-                if (checkCustomModelId) {
-                    // Custom model data is different, no match
-                    final boolean hasCustomOne = itemMeta.hasCustomModelData();
-                    final boolean hasCustomTwo = cachedMeta.hasCustomModelData();
-                    if (hasCustomOne) {
-                        return hasCustomTwo && itemMeta.getCustomModelData() == cachedMeta.getCustomModelData();
-                    } else return !hasCustomTwo;
-                }
-                return true;
-            }
-            return false;
-        }
-
-        // Check the display name
-        return !itemMeta.hasDisplayName() || Objects.equals(itemMeta.getDisplayName(), cachedMeta.getDisplayName());
+        // The 1.21.11 floor guarantees data components. Never fall back to lossy legacy metadata
+        // comparisons when the server version is newer than the version enum.
+        return itemsMatchModern(
+            ItemStackUtil.asCraftItemStack(cache.getItemStack()),
+            ItemStackUtil.asCraftItemStack(itemStack),
+            checkLore,
+            checkCustomModelId);
     }
 
     @SuppressWarnings("UnstableApiUsage")
@@ -381,7 +231,6 @@ public class StackUtils {
             || itemStack.getType() == Material.CHEST_MINECART; // Fix Packed Dolly(possible) in FluffyMachines
     }
 
-    @SuppressWarnings("removal")
     public static boolean canQuickEscapeMetaVariant(@NotNull ItemMeta metaOne, @NotNull ItemMeta metaTwo) {
 
         // Damageable (first as everything can be damageable apparently)
@@ -542,44 +391,24 @@ public class StackUtils {
             }
         }
 
-        // Maps
+        // Map location names were removed before the supported floor. Preserve real views and optional tints.
         if (metaOne instanceof MapMeta instanceOne && metaTwo instanceof MapMeta instanceTwo) {
-            if (instanceOne.hasMapView() != instanceTwo.hasMapView()) {
+            if (instanceOne.hasMapView() != instanceTwo.hasMapView()
+                || (instanceOne.hasMapView() && !Objects.equals(instanceOne.getMapView(), instanceTwo.getMapView()))) {
                 return true;
             }
-            if (instanceOne.hasLocationName() != instanceTwo.hasLocationName()) {
+            boolean firstHasColor = ItemMetadataCompatibility.hasMapColor(instanceOne);
+            if (firstHasColor != ItemMetadataCompatibility.hasMapColor(instanceTwo)
+                || (firstHasColor && !Objects.equals(ItemMetadataCompatibility.getMapColor(instanceOne),
+                    ItemMetadataCompatibility.getMapColor(instanceTwo)))) {
                 return true;
-            }
-            if (instanceOne.hasColor() != instanceTwo.hasColor()) {
-                return true;
-            }
-            if (instanceOne.hasMapView()) {
-                if (!Objects.equals(instanceOne.getMapView(), instanceTwo.getMapView())) {
-                    return true;
-                }
-            }
-            if (instanceOne.hasLocationName()) {
-                if (!Objects.equals(instanceOne.getLocationName(), instanceTwo.getLocationName())) {
-                    return true;
-                }
-            }
-            if (instanceOne.hasColor()) {
-                if (!Objects.equals(instanceOne.getColor(), instanceTwo.getColor())) {
-                    return true;
-                }
             }
         }
 
         // Potion
         if (metaOne instanceof PotionMeta instanceOne && metaTwo instanceof PotionMeta instanceTwo) {
-            if (IS_1_20_5) {
-                if (instanceOne.getBasePotionType() != instanceTwo.getBasePotionType()) {
-                    return true;
-                }
-            } else {
-                if (!Objects.equals(instanceOne.getBasePotionData(), instanceTwo.getBasePotionData())) {
-                    return true;
-                }
+            if (instanceOne.getBasePotionType() != instanceTwo.getBasePotionType()) {
+                return true;
             }
             if (instanceOne.hasCustomEffects() != instanceTwo.hasCustomEffects()) {
                 return true;
@@ -624,23 +453,11 @@ public class StackUtils {
             }
         }
 
-        // Fish Bucket
+        // Use the same packed or independent component checks as the item differencer.
         if (metaOne instanceof TropicalFishBucketMeta instanceOne
-            && metaTwo instanceof TropicalFishBucketMeta instanceTwo) {
-            if (instanceOne.hasVariant() != instanceTwo.hasVariant()) {
-                return true;
-            }
-            if (instanceOne.hasVariant()) {
-                if (!instanceOne.getPattern().equals(instanceTwo.getPattern())) {
-                    return true;
-                }
-                if (!instanceOne.getBodyColor().equals(instanceTwo.getBodyColor())) {
-                    return true;
-                }
-                if (!instanceOne.getPatternColor().equals(instanceTwo.getPatternColor())) {
-                    return true;
-                }
-            }
+            && metaTwo instanceof TropicalFishBucketMeta instanceTwo
+            && TropicalFishMetadataComparison.difference(instanceOne, instanceTwo) != null) {
+            return true;
         }
 
         // Knowledge Book
@@ -670,35 +487,31 @@ public class StackUtils {
             }
         }
 
-        if (IS_1_20_5) {
-            // Writable Book
-            if (metaOne instanceof WritableBookMeta instanceOne && metaTwo instanceof WritableBookMeta instanceTwo) {
-                if (instanceOne.getPageCount() != instanceTwo.getPageCount()) {
-                    return true;
-                }
-                if (!Objects.equals(instanceOne.getPages(), instanceTwo.getPages())) {
-                    return true;
-                }
+        // Writable Book
+        if (metaOne instanceof WritableBookMeta instanceOne && metaTwo instanceof WritableBookMeta instanceTwo) {
+            if (instanceOne.getPageCount() != instanceTwo.getPageCount()) {
+                return true;
             }
-            if (IS_1_21) {
-                // Ominous Bottle
-                if (metaOne instanceof OminousBottleMeta instanceOne
-                    && metaTwo instanceof OminousBottleMeta instanceTwo) {
-                    if (instanceOne.hasAmplifier() != instanceTwo.hasAmplifier()) {
-                        return true;
-                    }
+            if (!Objects.equals(instanceOne.getPages(), instanceTwo.getPages())) {
+                return true;
+            }
+        }
+        // Ominous Bottle
+        if (metaOne instanceof OminousBottleMeta instanceOne
+            && metaTwo instanceof OminousBottleMeta instanceTwo) {
+            if (instanceOne.hasAmplifier() != instanceTwo.hasAmplifier()) {
+                return true;
+            }
 
-                    if (instanceOne.hasAmplifier()) {
-                        if (instanceOne.getAmplifier() != instanceTwo.getAmplifier()) {
-                            return true;
-                        }
-                    }
-                }
-                // Shield
-                if (metaOne instanceof ShieldMeta instanceOne && metaTwo instanceof ShieldMeta instanceTwo) {
-                    return !Objects.equals(instanceOne.getBaseColor(), instanceTwo.getBaseColor());
+            if (instanceOne.hasAmplifier()) {
+                if (instanceOne.getAmplifier() != instanceTwo.getAmplifier()) {
+                    return true;
                 }
             }
+        }
+        // Shield
+        if (metaOne instanceof ShieldMeta instanceOne && metaTwo instanceof ShieldMeta instanceTwo) {
+            return !Objects.equals(instanceOne.getBaseColor(), instanceTwo.getBaseColor());
         }
 
         // Cannot escape via any meta extension check
@@ -760,8 +573,7 @@ public class StackUtils {
 
     private static boolean isBundle(@NotNull Material material) {
         return material == Material.BUNDLE
-            || IS_1_21_3 && (
-                material == Material.BLACK_BUNDLE
+            || (material == Material.BLACK_BUNDLE
                 || material == Material.BLUE_BUNDLE
                 || material == Material.BROWN_BUNDLE
                 || material == Material.CYAN_BUNDLE
