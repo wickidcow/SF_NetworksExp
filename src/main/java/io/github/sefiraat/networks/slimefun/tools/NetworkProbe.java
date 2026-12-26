@@ -15,7 +15,6 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.handlers.ItemUseHandler;
-import net.md_5.bungee.api.ChatColor;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -40,7 +39,6 @@ public class NetworkProbe extends SpecialSlimefunItem implements CanCooldown {
         super(itemGroup, item, recipeType, recipe);
     }
 
-    @SuppressWarnings("deprecation")
     private static void displayToPlayer(@NotNull Block block, @NotNull Player player) {
         final NetworkRoot root = NetworkController.getNetworks().get(block.getLocation());
         if (root != null) {
@@ -102,8 +100,8 @@ public class NetworkProbe extends SpecialSlimefunItem implements CanCooldown {
                 ? Theme.ERROR + String.valueOf(root.getNodeCount()) + "+"
                 : String.valueOf(root.getNodeCount());
 
-            final ChatColor c = Theme.CLICK_INFO.getColor();
-            final ChatColor p = Theme.SUCCESS.getColor();
+            final String c = Theme.CLICK_INFO.getPrefix();
+            final String p = Theme.SUCCESS.getPrefix();
 
             player.sendMessage(Lang.getString("messages.completed-operation.probe.split"));
             player.sendMessage(Lang.getString("messages.completed-operation.probe.expansion_title"));
@@ -191,7 +189,7 @@ public class NetworkProbe extends SpecialSlimefunItem implements CanCooldown {
     public static @NotNull String formatter(String name, long count) {
         return MESSAGE_FORMAT
             .format(
-                new Object[]{Theme.CLICK_INFO.getColor(), name, Theme.SUCCESS.getColor(), count},
+                new Object[]{Theme.CLICK_INFO.getPrefix(), name, Theme.SUCCESS.getPrefix(), count},
                 new StringBuffer(),
                 null)
             .toString();
@@ -200,7 +198,7 @@ public class NetworkProbe extends SpecialSlimefunItem implements CanCooldown {
     public static @NotNull String formatter(String name, String s) {
         return MESSAGE_FORMAT
             .format(
-                new Object[]{Theme.CLICK_INFO.getColor(), name, Theme.SUCCESS.getColor(), s},
+                new Object[]{Theme.CLICK_INFO.getPrefix(), name, Theme.SUCCESS.getPrefix(), s},
                 new StringBuffer(),
                 null)
             .toString();

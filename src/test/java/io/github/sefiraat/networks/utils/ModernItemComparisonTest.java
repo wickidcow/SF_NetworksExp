@@ -1,5 +1,7 @@
 package io.github.sefiraat.networks.utils;
 
+import com.balugaq.netex.utils.BlockMenuUtil;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import com.balugaq.netex.api.data.ItemAmountWrapper;
 import com.balugaq.netex.api.data.ItemWrapper;
 import com.balugaq.netex.api.enums.MinecraftVersion;
@@ -92,5 +94,25 @@ class ModernItemComparisonTest {
         assertEquals((base + 1) * 31, counted.hashCode());
         assertEquals(base * 31, wrapped.hashCode());
         verify(item, never()).getItemMeta();
+    }
+
+    @Test
+    void consumingOneContainerPublishesItsRemainderEvenAtTheSameCount() {
+        var menu = mock(BlockMenu.class);
+        var bucket = mock(ItemStack.class);
+        when(bucket.getType()).thenReturn(Material.WATER_BUCKET);
+        when(bucket.getAmount()).thenReturn(1);
+        var empty = new ItemStack(Material.BUCKET);
+        when(bucket.withType(Material.BUCKET)).thenReturn(empty);
+        when(menu.getSize()).thenReturn(9);
+        when(menu.getItemInSlot(0)).thenReturn(bucket);
+        try (var match = mockStatic(StackUtils.class)) {
+            match.when(() -> StackUtils.itemsMatch(same(bucket), any(ItemStack.class))).thenReturn(true);
+            BlockMenuUtil.consumeItem(menu, 0, 1, true);
+            verify(menu).replaceExistingItem(0, empty);
+            verify(bucket, never()).setAmount(anyInt());
+            BlockMenuUtil.consumeItem(menu, 0, 0, true);
+            verify(menu, times(1)).getItemInSlot(0);
+        }
     }
 }

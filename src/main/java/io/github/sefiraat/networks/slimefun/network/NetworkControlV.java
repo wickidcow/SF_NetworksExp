@@ -72,7 +72,6 @@ public class NetworkControlV extends NetworkDirectional implements SoftCellBanna
         blockCache.clear();
     }
 
-    @SuppressWarnings({"deprecation", "removal"})
     private void tryPasteBlock(@NotNull BlockMenu blockMenu) {
         final NodeDefinition definition = NetworkStorage.getNode(blockMenu.getLocation());
 
@@ -189,9 +188,9 @@ public class NetworkControlV extends NetworkDirectional implements SoftCellBanna
         this.blockCache.add(targetPosition);
         if (SupportedPluginManager.getInstance().isMcMMO()) {
             try {
-                mcMMO.getChunkManager().setTrue(targetBlock);
-            } catch (NoClassDefFoundError e) {
-                mcMMO.getPlaceStore().setTrue(targetBlock);
+                mcMMO.getUserBlockTracker().setIneligible(targetBlock);
+            } catch (NoSuchMethodError | NoClassDefFoundError oldMcMMO) {
+                markLegacyPlacement(targetBlock);
             }
         }
         ParticleUtils.displayParticleRandomly(
@@ -253,5 +252,11 @@ public class NetworkControlV extends NetworkDirectional implements SoftCellBanna
     @Override
     protected Particle.@NotNull DustOptions getDustOptions() {
         return new Particle.DustOptions(Color.MAROON, 1);
+    }
+
+    // mcMMO 2.1.225 only exposes getPlaceStore(). Keep its anti-farming marker for existing installations.
+    @SuppressWarnings({"deprecation", "removal"})
+    private static void markLegacyPlacement(Block targetBlock) {
+        mcMMO.getPlaceStore().setTrue(targetBlock);
     }
 }

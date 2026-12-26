@@ -37,7 +37,7 @@ import java.util.Map;
  * @author Final_ROOT
  * @since 2.0
  */
-@SuppressWarnings({"deprecation", "DuplicatedCode"})
+@SuppressWarnings("DuplicatedCode")
 public class SubFlexItemGroup extends FlexItemGroup {
     private static final int BACK_SLOT = 1;
     private static final int PREVIOUS_SLOT = 3;
@@ -263,7 +263,7 @@ public class SubFlexItemGroup extends FlexItemGroup {
                                 Lang.getString("messages.guide.click-to-research"),
                                 "",
                                 Lang.getString("messages.guide.cost")
-                                    + (research == null ? 0 : research.getCost())
+                                    + (research == null ? 0 : research.getLevelCost())
                                     + Lang.getString("messages.guide.cost-level"));
                             chestMenu.addItem(MAIN_CONTENT_L[i][j], ItemStackUtil.getCleanItem(icon));
                             chestMenu.addMenuClickHandler(MAIN_CONTENT_L[i][j], (p, slot, item, action) -> {

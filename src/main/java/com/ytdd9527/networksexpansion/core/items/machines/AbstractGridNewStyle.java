@@ -1,5 +1,7 @@
 package com.ytdd9527.networksexpansion.core.items.machines;
 
+import net.kyori.adventure.text.Component;
+import com.ytdd9527.networksexpansion.utils.itemstacks.ItemStackUtil;
 import com.balugaq.jeg.api.groups.SearchGroup;
 import com.balugaq.jeg.api.objects.enums.FilterType;
 import com.balugaq.netex.api.algorithm.Sorters;
@@ -53,7 +55,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 
 @NullMarked
-@SuppressWarnings({"deprecation", "DuplicatedCode"})
+@SuppressWarnings("DuplicatedCode")
 public abstract class AbstractGridNewStyle extends AbstractGrid implements Keybindable, BaseGrid {
     private static final Map<GridCache.SortOrder, Comparator<? super Entry<ItemStack, Long>>> SORT_MAP =
         new HashMap<>();
@@ -108,16 +110,13 @@ public abstract class AbstractGridNewStyle extends AbstractGrid implements Keybi
         if (cloneMeta == null) {
             return null;
         }
-        final List<String> originalLore = cloneMeta.getLore();
+        final List<Component> originalLore = cloneMeta.lore();
 
         if (originalLore == null || originalLore.size() < 2) {
             return null;
         }
 
-        final List<String> cloneLore = new ArrayList<>(originalLore);
-        cloneLore.remove(cloneLore.size() - 1);
-        cloneLore.remove(cloneLore.size() - 1);
-        cloneMeta.setLore(cloneLore);
+        cloneMeta.lore(originalLore.subList(0, originalLore.size() - 2));
         clone.setItemMeta(cloneMeta);
 
         NetworkRoot root = definition.getNode().getRoot();
@@ -168,7 +167,7 @@ public abstract class AbstractGridNewStyle extends AbstractGrid implements Keybi
         return List.of(
             "",
             format.format(
-                    new Object[] {Theme.CLICK_INFO.getColor(), Theme.PASSIVE.getColor(), long1},
+                    new Object[] {Theme.CLICK_INFO.getPrefix(), Theme.PASSIVE.getPrefix(), long1},
                     new StringBuffer(),
                     null
                 )
@@ -293,13 +292,7 @@ public abstract class AbstractGridNewStyle extends AbstractGrid implements Keybi
                     if (itemMeta == null) {
                         continue;
                     }
-                    final List<String> existingLore = itemMeta.getLore();
-                    final List<String> lore = existingLore == null
-                        ? new ArrayList<>()
-                        : new ArrayList<>(existingLore);
-                    lore.addAll(getLoreAddition(entry.getValue()));
-
-                    itemMeta.setLore(lore);
+                    ItemStackUtil.appendLore(itemMeta, getLoreAddition(entry.getValue()));
                     displayStack.setItemMeta(itemMeta);
                     blockMenu.replaceExistingItem(getDisplaySlots()[i], displayStack);
                     blockMenu.addMenuClickHandler(getDisplaySlots()[i], displayKeybinds());
@@ -347,13 +340,7 @@ public abstract class AbstractGridNewStyle extends AbstractGrid implements Keybi
                     if (itemMeta == null) {
                         continue;
                     }
-                    final List<String> existingLore = itemMeta.getLore();
-                    final List<String> lore = existingLore == null
-                        ? new ArrayList<>()
-                        : new ArrayList<>(existingLore);
-                    lore.addAll(getHistoryLoreAddition());
-
-                    itemMeta.setLore(lore);
+                    ItemStackUtil.appendLore(itemMeta, getHistoryLoreAddition());
                     displayStack.setItemMeta(itemMeta);
                     blockMenu.replaceExistingItem(getDisplaySlots()[i], displayStack);
                     blockMenu.addMenuClickHandler(getDisplaySlots()[i], displayKeybinds());

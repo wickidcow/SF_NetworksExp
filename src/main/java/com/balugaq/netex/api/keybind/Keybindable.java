@@ -32,7 +32,6 @@ public interface Keybindable {
         openMenu(location, player, keybinds, 1);
     }
 
-    @SuppressWarnings("deprecation")
     default void openMenu(Location location, Player player, List<Keybinds> keybinds, int page) {
         ChestMenu menu = new ChestMenu(Lang.getString("messages.keybind.title"));
 

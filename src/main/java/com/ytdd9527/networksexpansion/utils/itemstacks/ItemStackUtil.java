@@ -1,5 +1,6 @@
 package com.ytdd9527.networksexpansion.utils.itemstacks;
 
+import com.ytdd9527.networksexpansion.utils.itemstacks.ItemStackUtil;
 import com.balugaq.netex.api.data.ItemAmountWrapper;
 import com.balugaq.netex.api.data.ItemWrapper;
 import com.balugaq.netex.utils.Debug;
@@ -31,6 +32,7 @@ import java.lang.invoke.VarHandle;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import net.kyori.adventure.text.Component;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -40,7 +42,7 @@ import java.util.Set;
 /**
  * @author Final_ROOT
  */
-@SuppressWarnings({"deprecation", "unused", "DuplicatedCode"})
+@SuppressWarnings({"unused", "DuplicatedCode"})
 public final class ItemStackUtil {
     public static final ItemStack AIR = new ItemStack(Material.AIR);
     public static final @Nullable ItemNameAdapter itemNameAdapter = ItemNameAdapter.get();
@@ -213,7 +215,7 @@ public final class ItemStackUtil {
         }
 
         if (itemMeta1.hasDisplayName() && itemMeta2.hasDisplayName()) {
-            if (!itemMeta1.getDisplayName().equals(itemMeta2.getDisplayName())) {
+            if (!Objects.equals(itemMeta1.displayName(), itemMeta2.displayName())) {
                 return false;
             }
         } else if (itemMeta1.hasDisplayName() || itemMeta2.hasDisplayName()) {
@@ -224,24 +226,11 @@ public final class ItemStackUtil {
 
     /**
      * @return Whether two #{@link ItemMeta} have same lore.
-     * @see ItemMeta#getLore()
+     * @see ItemMeta#lore()
      */
     public static boolean isLoreSame(@NotNull ItemMeta itemMeta1, @NotNull ItemMeta itemMeta2) {
         if (itemMeta1.hasLore() && itemMeta2.hasLore()) {
-            List<String> lore1 = itemMeta1.getLore();
-            List<String> lore2 = itemMeta2.getLore();
-            if (lore1 == null || lore2 == null) {
-                return lore1 == lore2;
-            }
-            if (lore1.size() != lore2.size()) {
-                return false;
-            }
-            for (int i = 0; i < lore1.size(); i++) {
-                if (!lore1.get(i).equals(lore2.get(i))) {
-                    return false;
-                }
-            }
-            return true;
+            return Objects.equals(itemMeta1.lore(), itemMeta2.lore());
         }
         return !itemMeta1.hasLore() && !itemMeta2.hasLore();
     }
@@ -732,7 +721,7 @@ public final class ItemStackUtil {
         if (item.hasItemMeta()) {
             ItemMeta itemMeta = item.getItemMeta();
             if (itemMeta.hasDisplayName()) {
-                return itemMeta.getDisplayName();
+                return TextUtil.legacy(itemMeta.displayName());
             }
         } else {
             try {
@@ -754,218 +743,125 @@ public final class ItemStackUtil {
             return;
         }
         ItemMeta itemMeta = item.getItemMeta();
-        itemMeta.setDisplayName(itemName);
+        itemMeta.displayName(TextUtil.component(itemName));
         item.setItemMeta(itemMeta);
+    }
+
+    // Never round-trip untouched lines through legacy text. Paper may return an immutable list.
+    private static List<Component> editableLore(ItemMeta meta) {
+        List<Component> existing = meta.lore();
+        return existing == null ? new ArrayList<>() : new ArrayList<>(existing);
     }
 
     public static void addLoreToFirst(@Nullable ItemStack item, @NotNull String s) {
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        List<String> lore = itemMeta.getLore();
-        if (lore == null) {
-            lore = new ArrayList<>(8);
-            lore.add(s);
-            itemMeta.setLore(lore);
-            item.setItemMeta(itemMeta);
-        } else {
-            List<String> newLore = new ArrayList<>(lore.size() + 1);
-            newLore.add(s);
-            newLore.addAll(lore);
-            itemMeta.setLore(newLore);
-            item.setItemMeta(itemMeta);
-        }
+        if (isItemNull(item)) return;
+        ItemMeta meta = item.getItemMeta();
+        List<Component> lines = editableLore(meta);
+        lines.addFirst(TextUtil.component(s));
+        meta.lore(lines);
+        item.setItemMeta(meta);
     }
 
     public static void addLoreToLast(@Nullable ItemStack item, @NotNull String s) {
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        List<String> lore = itemMeta.getLore();
-        if (lore == null) {
-            lore = new ArrayList<>(8);
-        }
-        lore.add(s);
-        itemMeta.setLore(lore);
-        item.setItemMeta(itemMeta);
+        if (isItemNull(item)) return;
+        ItemMeta meta = item.getItemMeta();
+        addLoreToLast(meta, s);
+        item.setItemMeta(meta);
     }
 
-    public static void addLoreToLast(@NotNull ItemMeta itemMeta, @NotNull String s) {
-        List<String> lore = itemMeta.getLore();
-        if (lore == null) {
-            lore = new ArrayList<>(8);
-        }
-        lore.add(s);
-        itemMeta.setLore(lore);
+    public static void addLoreToLast(@NotNull ItemMeta meta, @NotNull String s) {
+        List<Component> lines = editableLore(meta);
+        lines.add(TextUtil.component(s));
+        meta.lore(lines);
     }
 
     public static void addLoresToLast(@Nullable ItemStack item, @NotNull String @NotNull ... s) {
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        List<String> lore = itemMeta.getLore();
-        if (lore == null) {
-            lore = new ArrayList<>(8);
-        }
-        lore.addAll(Arrays.stream(s).toList());
-        itemMeta.setLore(lore);
-        item.setItemMeta(itemMeta);
+        if (isItemNull(item)) return;
+        ItemMeta meta = item.getItemMeta();
+        addLoresToLast(meta, s);
+        item.setItemMeta(meta);
     }
 
-    public static void addLoresToLast(@NotNull ItemMeta itemMeta, @NotNull String @NotNull ... s) {
-        List<String> lore = itemMeta.getLore();
-        if (lore == null) {
-            lore = new ArrayList<>(8);
-        }
-        lore.addAll(Arrays.stream(s).toList());
-        itemMeta.setLore(lore);
+    public static void addLoresToLast(@NotNull ItemMeta meta, @NotNull String @NotNull ... s) {
+        appendLore(meta, Arrays.asList(s));
+    }
+
+    public static void appendLore(@NotNull ItemMeta meta, @NotNull List<String> additions) {
+        List<Component> lines = editableLore(meta);
+        for (String line : additions) lines.add(TextUtil.component(line));
+        meta.lore(lines);
     }
 
     public static void removeLastLore(@Nullable ItemStack item) {
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        List<String> lore = itemMeta.getLore();
-        if (lore == null || lore.isEmpty()) {
-            return;
-        }
-        lore = lore.subList(0, Math.max(lore.size() - 1, 0));
-        itemMeta.setLore(lore);
-        item.setItemMeta(itemMeta);
+        if (isItemNull(item)) return;
+        ItemMeta meta = item.getItemMeta();
+        if (!meta.hasLore()) return;
+        removeLastLore(meta);
+        item.setItemMeta(meta);
     }
 
-    public static void removeLastLore(@NotNull ItemMeta itemMeta) {
-        List<String> lore = itemMeta.getLore();
-        if (lore == null || lore.isEmpty()) {
-            return;
-        }
-        lore = lore.subList(0, Math.max(lore.size() - 1, 0));
-        itemMeta.setLore(lore);
+    public static void removeLastLore(@NotNull ItemMeta meta) {
+        List<Component> lines = meta.lore();
+        if (lines != null && !lines.isEmpty()) meta.lore(lines.subList(0, lines.size() - 1));
     }
 
     public static void setLastLore(@NotNull ItemStack item, @NotNull String s) {
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        List<String> lore = itemMeta.getLore();
-        if (lore == null || lore.isEmpty()) {
-            lore = new ArrayList<>();
-            lore.add(s);
-        } else {
-            lore.set(lore.size() - 1, s);
-        }
-        itemMeta.setLore(lore);
-        item.setItemMeta(itemMeta);
+        if (isItemNull(item)) return;
+        ItemMeta meta = item.getItemMeta();
+        setLastLore(meta, s);
+        item.setItemMeta(meta);
     }
 
-    public static void setLastLore(@NotNull ItemMeta itemMeta, @NotNull String s) {
-        List<String> lore = itemMeta.getLore();
-        if (lore == null || lore.isEmpty()) {
-            lore = new ArrayList<>();
-            lore.add(s);
-        } else {
-            lore.set(lore.size() - 1, s);
-        }
-        itemMeta.setLore(lore);
+    public static void setLastLore(@NotNull ItemMeta meta, @NotNull String s) {
+        List<Component> lines = editableLore(meta);
+        if (!lines.isEmpty()) lines.removeLast();
+        lines.add(TextUtil.component(s));
+        meta.lore(lines);
     }
 
     @Nullable
     public static String getLastLore(@NotNull ItemStack item) {
-        if (ItemStackUtil.isItemNull(item)) {
-            return null;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        List<String> lore = itemMeta.getLore();
-        if (lore == null || lore.isEmpty()) {
-            return null;
-        }
-        return lore.get(lore.size() - 1);
+        return isItemNull(item) ? null : getLastLore(item.getItemMeta());
     }
 
     @Nullable
-    public static String getLastLore(@NotNull ItemMeta itemMeta) {
-        List<String> lore = itemMeta.getLore();
-        if (lore == null || lore.isEmpty()) {
-            return null;
-        }
-        return lore.get(lore.size() - 1);
+    public static String getLastLore(@NotNull ItemMeta meta) {
+        List<Component> lines = meta.lore();
+        return lines == null || lines.isEmpty() ? null : TextUtil.legacy(lines.getLast());
     }
 
     public static void setLore(@NotNull ItemStack item, @NotNull String @NotNull ... lore) {
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        itemMeta.setLore(Arrays.stream(lore).toList());
-        item.setItemMeta(itemMeta);
+        setLore(item, Arrays.asList(lore));
     }
 
     public static void setLore(@NotNull ItemStack item, @NotNull List<String> lore) {
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        itemMeta.setLore(lore);
-        item.setItemMeta(itemMeta);
+        if (isItemNull(item)) return;
+        ItemMeta meta = item.getItemMeta();
+        meta.lore(TextUtil.components(lore));
+        item.setItemMeta(meta);
     }
 
     public static void replaceLore(@NotNull ItemStack item, int loreOffset, @NotNull String @NotNull ... lore) {
-        if (loreOffset < 0) {
-            ItemStackUtil.setLore(item, lore);
-            return;
-        }
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
-        }
-        ItemMeta itemMeta = item.getItemMeta();
-        List<String> oldLore = itemMeta.getLore();
-        if (oldLore == null) {
-            oldLore = new ArrayList<>();
-        }
-        while (oldLore.size() < loreOffset) {
-            oldLore.add("");
-        }
-        for (int i = 0; i < lore.length; i++) {
-            if (oldLore.size() <= loreOffset + i) {
-                oldLore.add(loreOffset + i, lore[i]);
-            } else {
-                oldLore.set(loreOffset + i, lore[i]);
-            }
-        }
-        itemMeta.setLore(oldLore);
-        item.setItemMeta(itemMeta);
+        replaceLore(item, loreOffset, Arrays.asList(lore));
     }
 
     public static void replaceLore(@NotNull ItemStack item, int loreOffset, @NotNull List<String> lore) {
         if (loreOffset < 0) {
-            ItemStackUtil.setLore(item, lore);
+            setLore(item, lore);
             return;
         }
-        if (ItemStackUtil.isItemNull(item)) {
-            return;
+        if (isItemNull(item)) return;
+        ItemMeta meta = item.getItemMeta();
+        List<Component> lines = editableLore(meta);
+        while (lines.size() < loreOffset) lines.add(Component.empty());
+        for (String line : lore) {
+            Component replacement = TextUtil.component(line);
+            if (loreOffset == lines.size()) lines.add(replacement);
+            else lines.set(loreOffset, replacement);
+            loreOffset++;
         }
-        ItemMeta itemMeta = item.getItemMeta();
-        List<String> oldLore = itemMeta.getLore();
-        if (oldLore == null) {
-            oldLore = new ArrayList<>();
-        }
-        while (oldLore.size() < loreOffset) {
-            oldLore.add("");
-        }
-        for (int i = 0; i < lore.size(); i++) {
-            if (oldLore.size() <= loreOffset + i) {
-                oldLore.add(loreOffset + i, lore.get(i));
-            } else {
-                oldLore.set(loreOffset + i, lore.get(i));
-            }
-        }
-        itemMeta.setLore(oldLore);
-        item.setItemMeta(itemMeta);
+        meta.lore(lines);
+        item.setItemMeta(meta);
     }
 
     public static void addItemFlag(@NotNull ItemStack item, @NotNull ItemFlag itemFlag) {
@@ -1115,35 +1011,28 @@ public final class ItemStackUtil {
         return itemStack;
     }
 
+    // Existing addons pass a live stack and cannot accept a replacement reference. Menus use withType instead.
     @SuppressWarnings("deprecation")
     public static void consumeItem(ItemStack item, int amount, boolean replaceConsumables) {
-        if (item != null && item.getType() != Material.AIR) {
-            if (replaceConsumables
-                && item.getAmount() == 1
-                && StackUtils.itemsMatch(item, new ItemStack(item.getType()))) {
-                switch (item.getType()) {
-                    case WATER_BUCKET,
-                         LAVA_BUCKET,
-                         MILK_BUCKET,
-                         COD_BUCKET,
-                         SALMON_BUCKET,
-                         PUFFERFISH_BUCKET,
-                         TROPICAL_FISH_BUCKET,
-                         AXOLOTL_BUCKET,
-                         POWDER_SNOW_BUCKET,
-                         TADPOLE_BUCKET -> item.setType(Material.BUCKET);
-                    case POTION, SPLASH_POTION, LINGERING_POTION, HONEY_BOTTLE, DRAGON_BREATH -> item.setType(
-                        Material.GLASS_BOTTLE);
-                    case MUSHROOM_STEW, BEETROOT_SOUP, RABBIT_STEW, SUSPICIOUS_STEW -> item.setType(Material.BOWL);
-                    default -> item.setAmount(0);
-                }
-            } else {
-                if (item.getAmount() <= amount) {
-                    item.setAmount(0);
-                } else {
-                    item.setAmount(item.getAmount() - amount);
-                }
-            }
+        if (item == null || item.getType() == Material.AIR || amount <= 0) return;
+        Material remainder = replaceConsumables ? consumableRemainder(item) : null;
+        if (remainder != null) {
+            item.setType(remainder);
+        } else {
+            item.setAmount(Math.max(0, item.getAmount() - amount));
         }
+    }
+
+    public static @Nullable Material consumableRemainder(@NotNull ItemStack item) {
+        if (item.getAmount() != 1) return null;
+        Material type = item.getType();
+        Material remainder = switch (type) {
+            case WATER_BUCKET, LAVA_BUCKET, MILK_BUCKET, COD_BUCKET, SALMON_BUCKET, PUFFERFISH_BUCKET,
+                 TROPICAL_FISH_BUCKET, AXOLOTL_BUCKET, POWDER_SNOW_BUCKET, TADPOLE_BUCKET -> Material.BUCKET;
+            case POTION, SPLASH_POTION, LINGERING_POTION, HONEY_BOTTLE, DRAGON_BREATH -> Material.GLASS_BOTTLE;
+            case MUSHROOM_STEW, BEETROOT_SOUP, RABBIT_STEW, SUSPICIOUS_STEW -> Material.BOWL;
+            default -> null;
+        };
+        return remainder != null && StackUtils.itemsMatch(item, new ItemStack(type)) ? remainder : null;
     }
 }

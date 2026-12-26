@@ -1,5 +1,6 @@
 package com.ytdd9527.networksexpansion.implementation.tools;
 
+import com.ytdd9527.networksexpansion.utils.TextUtil;
 import com.balugaq.netex.utils.Lang;
 import com.jeff_media.morepersistentdatatypes.DataType;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
@@ -57,14 +58,18 @@ public class ItemMover extends SpecialSlimefunItem implements DistinctiveItem {
     public static final Interaction[] CHECK_INTERACTIONS =
         new Interaction[]{Interaction.PLACE_BLOCK, Interaction.BREAK_BLOCK, Interaction.INTERACT_BLOCK};
 
-    @SuppressWarnings("deprecation")
     @NotNull
-    public static final List<String> DEFAULT_LORE = ExpansionItemStacks.ITEM_MOVER.getItemMeta() == null
-        ? new ArrayList<>()
-        : (ExpansionItemStacks.ITEM_MOVER.getItemMeta().hasLore()
-        && ExpansionItemStacks.ITEM_MOVER.getItemMeta().getLore() != null
-        ? ExpansionItemStacks.ITEM_MOVER.getItemMeta().getLore()
-        : new ArrayList<>());
+    public static final List<String> DEFAULT_LORE = defaultLore();
+
+    private static List<String> defaultLore() {
+        var meta = ExpansionItemStacks.ITEM_MOVER.getItemMeta();
+        var lines = meta == null ? null : meta.lore();
+        List<String> result = new ArrayList<>();
+        if (lines != null) {
+            for (var line : lines) result.add(TextUtil.legacy(line));
+        }
+        return result;
+    }
 
     public ItemMover(
         @NotNull ItemGroup itemGroup,

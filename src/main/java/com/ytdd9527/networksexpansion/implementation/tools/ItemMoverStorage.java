@@ -1,5 +1,6 @@
 package com.ytdd9527.networksexpansion.implementation.tools;
 
+import com.ytdd9527.networksexpansion.utils.TextUtil;
 import com.jeff_media.morepersistentdatatypes.DataType;
 import io.github.sefiraat.networks.utils.Keys;
 import org.bukkit.Material;
@@ -115,12 +116,11 @@ public final class ItemMoverStorage {
     }
 
     /** Empty-state cleanup and lore are applied to the same detached metadata snapshot. */
-    @SuppressWarnings("deprecation")
     public static @NotNull ItemStack prepareLore(@NotNull ItemStack source, @NotNull List<String> lore) {
         State state = inspect(source);
         ItemStack prepared = state.amount() == 0 ? prepareAmount(source, 0) : snapshot(source);
         ItemMeta meta = prepared.getItemMeta();
-        meta.setLore(lore);
+        meta.lore(TextUtil.components(lore));
         prepared.setItemMeta(meta);
         if (!meta.equals(prepared.getItemMeta())) {
             throw new IllegalStateException("Prepared ItemMover lore did not retain its exact metadata");

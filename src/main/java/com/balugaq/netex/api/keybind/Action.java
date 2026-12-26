@@ -12,7 +12,6 @@ import org.jetbrains.annotations.Nullable;
 import org.jspecify.annotations.NullMarked;
 
 @NullMarked
-@SuppressWarnings("deprecation")
 public interface Action extends Keyed, Comparable<Action> {
     static Action of(NamespacedKey key, Function5<Player, Integer, ItemStack, ClickAction, BlockMenu, ActionResult> function) {
         return new Action() {

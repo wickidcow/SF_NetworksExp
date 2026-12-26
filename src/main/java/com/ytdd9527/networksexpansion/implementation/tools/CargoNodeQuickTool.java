@@ -1,5 +1,6 @@
 package com.ytdd9527.networksexpansion.implementation.tools;
 
+import com.ytdd9527.networksexpansion.utils.itemstacks.ItemStackUtil;
 import com.balugaq.netex.utils.Debug;
 import com.balugaq.netex.utils.Lang;
 import com.google.common.reflect.TypeToken;
@@ -32,10 +33,8 @@ import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 public class CargoNodeQuickTool extends SpecialSlimefunItem {
@@ -54,7 +53,6 @@ public class CargoNodeQuickTool extends SpecialSlimefunItem {
         cargoKey = Keys.newKey("cargo_type");
     }
 
-    @SuppressWarnings("deprecation")
     @Override
     public void preRegister() {
         addItemHandler((ItemUseHandler) e -> {
@@ -98,20 +96,12 @@ public class CargoNodeQuickTool extends SpecialSlimefunItem {
                         container.set(cargoKey, PersistentDataType.STRING, blockData.getSfId());
                         container.set(configKey, PersistentDataType.STRING, gson.toJson(blockData.getAllData()));
                         // update lore
-                        List<String> lore = meta.getLore();
-                        if (lore == null) {
-                            lore = new ArrayList<>(1);
-                        }
                         SlimefunItem sf = SlimefunItem.getById(blockData.getSfId());
                         if (sf != null) {
-                            lore.set(
-                                lore.size() - 1,
-                                String.format(
-                                    Lang.getString(
-                                        "messages.completed-operation.cargo_node_quick_tool.node_set"),
-                                    sf.getItemName()));
+                            ItemStackUtil.setLastLore(meta, String.format(
+                                Lang.getString("messages.completed-operation.cargo_node_quick_tool.node_set"),
+                                sf.getItemName()));
                         }
-                        meta.setLore(lore);
                         tool.setItemMeta(meta);
                         p.sendMessage(
                             Lang.getString("messages.completed-operation.cargo_node_quick_tool.config_saved"));

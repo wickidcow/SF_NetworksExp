@@ -118,7 +118,6 @@ public class CraftItemGroup extends FlexItemGroup {
         this.open(player, playerProfile, slimefunGuideMode);
     }
 
-    @SuppressWarnings("deprecation")
     @NotNull
     private ChestMenu generateMenu(
         @NotNull Player player,
@@ -201,7 +200,7 @@ public class CraftItemGroup extends FlexItemGroup {
                         Lang.getString("messages.guide.click-to-research"),
                         "",
                         Lang.getString("messages.guide.cost")
-                            + research.getCost()
+                            + research.getLevelCost()
                             + Lang.getString("messages.guide.cost-level"));
                     chestMenu.addItem(MAIN_CONTENT[i], ItemStackUtil.getCleanItem(icon));
                     chestMenu.addMenuClickHandler(MAIN_CONTENT[i], (p, slot, item, action) -> {

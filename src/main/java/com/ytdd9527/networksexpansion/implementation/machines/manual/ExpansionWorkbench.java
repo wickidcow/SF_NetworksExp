@@ -92,7 +92,6 @@ public class ExpansionWorkbench extends AbstractManualCrafter {
         return BACKGROUNDS;
     }
 
-    @SuppressWarnings("deprecation")
     @Override
     public @Nullable Map<Integer, ChestMenu.MenuClickHandler> getMenuClickHandlers() {
         return null;

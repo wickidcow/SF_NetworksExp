@@ -419,7 +419,6 @@ public abstract class AdvancedDirectional extends NetworkDirectional {
         };
     }
 
-    @SuppressWarnings("deprecation")
     @ParametersAreNonnullByDefault
     public boolean directionClick(Player player, ClickAction action, BlockMenu blockMenu, BlockFace blockFace) {
         if (action.isShiftClicked()) {
@@ -442,7 +441,6 @@ public abstract class AdvancedDirectional extends NetworkDirectional {
         StorageCacheUtils.setData(location, DIRECTION, blockFace.name());
     }
 
-    @SuppressWarnings("deprecation")
     @ParametersAreNonnullByDefault
     public boolean minusClick(Location location, ClickAction action) {
         int n = 1;
@@ -456,7 +454,6 @@ public abstract class AdvancedDirectional extends NetworkDirectional {
         return false;
     }
 
-    @SuppressWarnings("deprecation")
     @ParametersAreNonnullByDefault
     public boolean addClick(Location location, ClickAction action) {
         int n = 1;
@@ -583,7 +580,6 @@ public abstract class AdvancedDirectional extends NetworkDirectional {
         super.onBreak(event);
     }
 
-    @SuppressWarnings("deprecation")
     public boolean toggleTransportMode(@NotNull Location location, @NotNull ClickAction action) {
         TransportMode mode = getCurrentTransportMode(location);
         if (action.isRightClicked()) {
@@ -619,7 +615,6 @@ public abstract class AdvancedDirectional extends NetworkDirectional {
 
     public abstract int getMaxLimit();
 
-    @SuppressWarnings("deprecation")
     public void updateShowIcon(@NotNull Location location) {
         ItemStack clone = Icon.SHOW_ICON.clone();
         ItemMeta itemMeta = clone.getItemMeta();

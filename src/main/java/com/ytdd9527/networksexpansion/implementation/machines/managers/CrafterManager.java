@@ -657,7 +657,7 @@ public class CrafterManager extends NetworkObject {
         });
     }
 
-    @SuppressWarnings({"deprecation", "unused"})
+    @SuppressWarnings("unused")
     @ParametersAreNonnullByDefault
     public void handleClick(
         NetworkRoot root,

@@ -22,7 +22,6 @@ import org.jetbrains.annotations.Nullable;
 import org.jspecify.annotations.NullMarked;
 
 @NullMarked
-@SuppressWarnings("deprecation")
 public interface Keybind extends Keyed, Comparable<Keybind> {
     Keybind leftClick = Keybind.of(
         Keys.newKey("left-click"),

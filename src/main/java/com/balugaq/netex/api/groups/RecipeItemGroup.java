@@ -140,7 +140,6 @@ public class RecipeItemGroup extends FlexItemGroup {
         return false;
     }
 
-    @SuppressWarnings("deprecation")
     @Override
     public void open(
         @NotNull Player player,
@@ -156,7 +155,6 @@ public class RecipeItemGroup extends FlexItemGroup {
         }
     }
 
-    @SuppressWarnings("deprecation")
     @Nullable
     private ChestMenu generateMenu(
         @NotNull Player player,

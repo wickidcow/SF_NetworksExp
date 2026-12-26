@@ -1,5 +1,6 @@
 package com.ytdd9527.networksexpansion.implementation.machines.networks.advanced;
 
+import com.ytdd9527.networksexpansion.utils.TextUtil;
 import com.balugaq.netex.api.enums.TransportFacing;
 import com.balugaq.netex.api.helpers.Icon;
 import com.balugaq.netex.utils.BlockMenuUtil;
@@ -176,7 +177,6 @@ public class Offsetter extends SpecialSlimefunItem implements AdminDebuggable {
         return offset;
     }
 
-    @SuppressWarnings("deprecation")
     private static void updateOffsetShowIcon(@NotNull Location location, int offset) {
         ItemStack newIcon = Icon.OFFSET_SHOW_ICON.clone();
         ItemMeta meta = newIcon.getItemMeta();
@@ -185,7 +185,7 @@ public class Offsetter extends SpecialSlimefunItem implements AdminDebuggable {
         }
         List<String> newLore = new ArrayList<>();
         newLore.add(String.format(Lang.getString("icons.offset-show-icon.lore"), offset));
-        meta.setLore(newLore);
+        meta.lore(TextUtil.components(newLore));
         newIcon.setItemMeta(meta);
 
         BlockMenu blockMenu = StorageCacheUtils.getMenu(location);
