@@ -1,6 +1,5 @@
 package com.balugaq.netex.api.helpers;
 
-import io.github.sefiraat.networks.utils.StackUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.multiblocks.MultiBlockMachine;
@@ -152,7 +151,7 @@ public final class SupportedCraftingTableRecipes {
             SlimefunItem suppliedItem = SlimefunItem.getByItem(supplied);
             return suppliedItem != null && requiredItem.getId().equals(suppliedItem.getId());
         }
-        return StackUtils.itemsMatch(supplied, required);
+        return CraftingIngredients.matches(supplied, required, false);
     }
 
     private static boolean isEmpty(@Nullable ItemStack stack) {
