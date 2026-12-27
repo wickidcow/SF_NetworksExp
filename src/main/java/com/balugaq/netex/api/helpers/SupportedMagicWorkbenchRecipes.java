@@ -1,6 +1,5 @@
 package com.balugaq.netex.api.helpers;
 
-import io.github.sefiraat.networks.utils.StackUtils;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.multiblocks.MultiBlockMachine;
@@ -78,7 +77,7 @@ public final class SupportedMagicWorkbenchRecipes {
 
     public static boolean testRecipe(@NotNull ItemStack[] input, @NotNull ItemStack @NotNull [] recipe) {
         for (int test = 0; test < recipe.length; test++) {
-            if (!StackUtils.itemsMatch(input[test], recipe[test])) {
+            if (!CraftingIngredients.matches(input[test], recipe[test], false)) {
                 return false;
             }
         }

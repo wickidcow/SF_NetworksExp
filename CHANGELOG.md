@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.74 — Crafting compatibility
+
+Check ValhallaMMO ingredients in Enhanced Crafting Table, Magic Workbench, Armor Forge and Ancient Altar recipes. Storage, stacking, withdrawals and exact live-slot checks are unchanged.
+
+The ValhallaMMO checks require the Slimefun Legacy crafting hook developed for v87. Cores without that hook keep the previous ingredient comparison. No Doctor scan or item conversion is required.
+
 ## 1.0.73 — Quantum Storage stacking recovery
 
 - Restore stacking for a verified historical lore conversion in one placed Quantum Storage at a time. Require a matching recipe, the original buffered output and Legacy's database checks.
