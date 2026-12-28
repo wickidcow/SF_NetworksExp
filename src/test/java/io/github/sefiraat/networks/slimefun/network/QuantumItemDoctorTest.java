@@ -14,6 +14,43 @@ import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 
 class QuantumItemDoctorTest {
+    @Test
+    void zeroReserveIsNotEvidenceOfEmptyOutput() {
+        assertTrue(QuantumItemDoctor.reserveIssue(0).contains("physical outputs"));
+        assertTrue(QuantumItemDoctor.reserveIssue(-1).contains("Invalid reserve"));
+    }
+
+    @Test
+    void modelPreviewCannotStrandACompatibleOutput() {
+        var old = mock(ItemStack.class);
+        var next = mock(ItemStack.class);
+        var output = mock(ItemStack.class);
+        when(output.getType()).thenReturn(org.bukkit.Material.IRON_BLOCK);
+        assertTrue(QuantumItemDoctor.preservesOutput(old, next, null));
+        when(old.isSimilar(output)).thenReturn(true);
+        assertFalse(QuantumItemDoctor.preservesOutput(old, next, output));
+        when(next.isSimilar(output)).thenReturn(true);
+        assertFalse(QuantumItemDoctor.preservesOutput(old, next, output));
+        when(output.isSimilar(next)).thenReturn(true);
+        assertTrue(QuantumItemDoctor.preservesOutput(old, next, output));
+        verify(output, never()).setAmount(anyInt());
+    }
+
+    public static class Baseline {
+        public boolean canRepairQuantumModel(com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData data, ItemStack display) {
+            return display != null;
+        }
+    }
+
+    @Test
+    void honorsAvailablePreflightAndKeepsOldCoreContract() {
+        var proposal = mock(ItemStack.class);
+        QuantumItemDoctor.requireSettledModel(new Object(), null, proposal);
+        QuantumItemDoctor.requireSettledModel(new Baseline(), null, proposal);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+            () -> QuantumItemDoctor.requireSettledModel(new Baseline(), null, null));
+    }
+
     @Test void bulkLoreIsExplicitAndDoesNotShadowWorldNames() {
         assertEquals(QuantumItemDoctor.BulkMode.MODEL,
             QuantumItemDoctor.bulkMode(new String[]{"doctor", "quantum", "bulk", "lore"}));

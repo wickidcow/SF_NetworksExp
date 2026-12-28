@@ -227,8 +227,10 @@ public final class QuantumItemDoctor {
                 QuantumCache cache = item.getValue();
                 try {
                     synchronized (cache) {
-                        if (getCaches().get(loc) != cache || cache.getAmountLong() <= 0) {
-                            reasons.merge("Empty or replaced cache.", 1, Integer::sum);
+                        boolean replaced = getCaches().get(loc) != cache;
+                        if (replaced || cache.getAmountLong() <= 0) {
+                            String reason = replaced ? "Cache replaced." : reserveIssue(cache.getAmountLong());
+                            reasons.merge(reason, 1, Integer::sum);
                             skipped++;
                             continue;
                         }
@@ -416,6 +418,11 @@ public final class QuantumItemDoctor {
     }
 
     @SuppressWarnings("UnstableApiUsage")
+    static String reserveIssue(long amount) {
+        return amount == 0 ? "Zero reserve. Check physical outputs with networks doctor items."
+            : "Invalid reserve. Check the saved balance.";
+    }
+
     private static State inspect(Location loc, QuantumCache cache, boolean lore, byte[][] saved) {
         if (lore) require("Lore repair requires an empty server. Pause transfers and keep players offline.",
             Bukkit.getOnlinePlayers().isEmpty());
@@ -424,6 +431,7 @@ public final class QuantumItemDoctor {
         require("Block data unavailable.", data != null && data.isDataLoaded() && !data.isPendingRemove());
         var menu = data.getBlockMenu();
         var machine = SlimefunItem.getById(data.getSfId());
+        if (cache.getAmountLong() <= 0) throw new Refused(reserveIssue(cache.getAmountLong()));
         require("Machine identity or capacity mismatch.", menu != null && machine instanceof NetworkQuantumStorage && !machine.isDisabled()
             && loc.getBlock().getType() == machine.getItem().getType()
             && cache.getAmountLong() > 0 && cache.getAmountLong() <= cache.getLimitLong()
@@ -502,7 +510,33 @@ public final class QuantumItemDoctor {
                 throw new Refused("Verified lore repairs unavailable. Check the Legacy build and saved inventory.");
             }
         }
+        if (!lore) {
+            require("Existing output would stop stacking with the reserve. Check slot 7. Nothing changed.",
+                preservesOutput(old, candidate, menu.getItemInSlot(OUTPUT_SLOT)));
+            requireSettledModel(Slimefun.getDatabaseManager().getBlockDataController(), data, nextDisplay);
+        }
         return s;
+    }
+
+    // An already stackable buffer must not be stranded by publishing a new reserve model.
+    static boolean preservesOutput(ItemStack old, ItemStack candidate, ItemStack output) {
+        return output == null || output.getType().isAir()
+            || (!old.isSimilar(output) && !output.isSimilar(old))
+            || (candidate.isSimilar(output) && output.isSimilar(candidate));
+    }
+
+    // An older Legacy build has only the final verified save. New builds can additionally
+    // reject a changed display baseline during preview and again before live publication.
+    static void requireSettledModel(Object controller, SlimefunBlockData data, ItemStack display) {
+        try {
+            Method check = controller.getClass().getMethod("canRepairQuantumModel", SlimefunBlockData.class, ItemStack.class);
+            require("Saved display or buffers differ. Let the unit settle, save and restart before review.",
+                Boolean.TRUE.equals(check.invoke(controller, data, display)));
+        } catch (NoSuchMethodException legacy) {
+            // Preserve the v85/v86 model contract. The output check above is independent of core.
+        } catch (ReflectiveOperationException | LinkageError failure) {
+            throw new Refused("Could not verify the saved Quantum display. Nothing changed.");
+        }
     }
 
     // A same-ID item or a matching plain-text tooltip is not evidence of interchangeability.
