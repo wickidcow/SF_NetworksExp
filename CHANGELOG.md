@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.75 — Quantum Storage Doctor
+
+- Both `networks doctor scan` and `networks doctor repair confirm` report loaded Quantum Storage differences. Slimefun Doctor can request the same report.
+- Preview historical lore corrections for up to 16 verified stores with `networks doctor repair quantum bulk-lore [world]` or `sf doctor update quantum bulk-lore [world]`. For model corrections use `bulk`. Review skip reasons and each listed count.
+- Use a matching Legacy core with database verification. Stop automation, block logins, back up the world and database together and rehearse on a copy. Keep the original output untouched, the input empty and the chunk loaded. Each approved store gets an independent read and save. General repairs cannot approve private inventory writes.
+- Use the printed one-use confirmation within 60 seconds. If a write is uncertain, keep access paused and inspect logs before retrying. Restart normally and verify each reserve, output and stacking before reopening.
+
 ## 1.0.74 — Crafting compatibility
 
 Check ValhallaMMO ingredients in Enhanced Crafting Table, Magic Workbench, Armor Forge and Ancient Altar recipes. Storage, stacking, withdrawals and exact live-slot checks are unchanged.
