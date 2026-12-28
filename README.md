@@ -88,7 +88,18 @@ If the server reports uncertain state, stop transfers and inspect the machine an
 
 ### Restore stacking after the older Quantum lore conversion
 
-Use the matching Legacy core with verified lore repair support. This opt-in operation is limited to a single placed store with a known historical formatting difference. It does not run during ticking, transfers, normal scans or bulk model updates. Translation remains display only.
+Use the matching Legacy core with verified lore repair support. This opt-in operation is limited to placed stores with a verified historical formatting difference. It does not run during ticking, transfers, normal scans or bulk model updates. Translation remains display only.
+
+From the console, use `networks doctor scan` or `sf doctor scan` to locate differences.
+General repairs leave private inventory changes for separate approval.
+On an empty test server with transfers paused and a complete backup, use
+`networks doctor repair quantum bulk-lore [world]` or
+`sf doctor update quantum bulk-lore [world]` to preview up to 16 loaded stores.
+Keep each original output in place. Review every location, item ID and count before using
+the printed one-use confirmation within 60 seconds. Each store gets a separate database read
+and verified save. Skips are counted by reason. If a save is uncertain, keep the server closed
+and investigate before retrying. Restart and verify stock and stacking before reopening.
+Ordinary `bulk` still checks models only. For a single location follow the steps below.
 
 1. Pause automation, keep players offline and back up the stopped server, including the world and databases. Test a restored copy first. Record the reserve and buffered output separately.
 2. Leave the original output untouched. With the machine loaded, input empty and no viewers, use the local console to run `sf doctor update quantum lore <world> <x> <y> <z>` or `networks doctor quantum lore <world> <x> <y> <z>`.
