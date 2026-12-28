@@ -1,0 +1,5 @@
+name: QuantumProbe
+version: '1'
+api-version: '1.21'
+main: probe.Probe
+depend: [Slimefun, Networks]

@@ -490,8 +490,8 @@ public final class QuantumItemDoctor {
         byte[] after = candidate.serializeAsBytes();
         require("Additional metadata differs. Item protected.", Arrays.equals(after, reference) && candidate.isSimilar(fresh)
             && fresh.isSimilar(candidate) && !Arrays.equals(before, after));
-        byte[] display = renderDisplay(old, cache).serializeAsBytes();
-        ItemStack nextDisplay = renderDisplay(candidate, cache);
+        byte[] display = renderDisplay(old, cache, menu).serializeAsBytes();
+        ItemStack nextDisplay = renderDisplay(candidate, cache, menu);
         byte[] replacement = nextDisplay.serializeAsBytes();
         require("The menu cannot restore the exact item.", Arrays.equals(after, decodeDisplay(detached(replacement), cache.supportsCustomMaxAmount()).serializeAsBytes()));
         State s = new State(cache, data, menu, id, lore, change, cacheRevision, menuRevision, cache.getAmountLong(), cache.getLimitLong(),
