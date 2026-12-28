@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.76 — Quantum Storage output checks
+
+- `networks doctor items` now checks the physical output in slot 7 even when the reserve is zero. Count reserve and output once each. The display icon adds no stock.
+- Read-only scans show up to six distinct item IDs per group. The bulk preview distinguishes empty reserves from replaced caches and explains skipped changes.
+- Model updates stop if the new reserve would leave a previously stackable output behind. With Slimefun Legacy #821 or later, Networks also checks the saved display against the live menu before publishing a model change. Older cores retain the final save check.
+- The existing `bulk-lore` operation remains separate. Neither a general repair nor an item scan changes Quantum items. This release never rewrites the physical output.
+
 ## 1.0.75 — Quantum Storage Doctor
 
 - Both `networks doctor scan` and `networks doctor repair confirm` report loaded Quantum Storage differences. Slimefun Doctor can request the same report.
