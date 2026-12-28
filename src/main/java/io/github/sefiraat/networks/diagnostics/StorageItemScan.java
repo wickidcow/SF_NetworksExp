@@ -88,6 +88,11 @@ public final class StorageItemScan extends BukkitRunnable {
                 } else {
                     reset();
                     quantum.send(sender);
+                    if (quantum.presentation > 0) {
+                        sender.sendMessage("Quantum differences require separate review. Console previews: "
+                            + "networks doctor quantum bulk (models) or networks doctor quantum bulk-lore "
+                            + "(historical lore, empty server). Pause transfers and back up first.");
+                    }
                     if (available()) drawers.send(sender);
                     else sender.sendMessage("Drawer catalog unavailable or retired. Drawer coverage incomplete.");
                     if (ie2 != null) {

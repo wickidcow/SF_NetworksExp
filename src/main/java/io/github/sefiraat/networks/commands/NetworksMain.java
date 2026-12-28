@@ -789,6 +789,12 @@ public class NetworksMain implements TabExecutor {
             return true;
         }
 
+        if (action.equals("repair") && args.length >= 3 && args[2].equalsIgnoreCase("quantum")) {
+            String[] forwarded = java.util.Arrays.copyOfRange(args, 1, args.length);
+            forwarded[0] = "doctor";
+            QuantumItemDoctor.run(sender, forwarded);
+            return true;
+        }
         if (action.equals("quantum")) {
             QuantumItemDoctor.run(sender, args);
             return true;
@@ -823,7 +829,7 @@ public class NetworksMain implements TabExecutor {
         for (String detail : report.getDetails()) {
             sender.sendMessage(TextUtil.DARK_GRAY + " - " + TextUtil.GRAY + detail);
         }
-        if (!repair) StorageItemScan.start(sender);
+        StorageItemScan.start(sender);
         return true;
     }
 
@@ -940,10 +946,10 @@ public class NetworksMain implements TabExecutor {
             }
             case 3 -> {
                 if (args[0].equalsIgnoreCase("doctor") && args[1].equalsIgnoreCase("quantum")) {
-                    return List.of("bulk", "lore", "confirm");
+                    return List.of("bulk", "bulk-lore", "lore", "confirm");
                 }
                 if (args[0].equalsIgnoreCase("doctor") && args[1].equalsIgnoreCase("repair")) {
-                    return List.of("confirm");
+                    return List.of("confirm", "quantum");
                 }
                 if (args[0].equalsIgnoreCase("worldedit")) {
                     return switch (args[1]) {

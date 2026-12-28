@@ -100,12 +100,15 @@ public final class QuantumItemDoctor {
                     sender.sendMessage("Quantum preview missing, expired or already used. Preview again.");
                     return;
                 }
-                new Batch(sender, null, previous).start();
+                new Batch(sender, null, previous, false).start();
                 return;
-            } else if ((args.length == 3 || args.length == 4) && args[2].equalsIgnoreCase("bulk")) {
+            } else if (bulkMode(args) != null) {
+                boolean scanLore = bulkMode(args) == BulkMode.LORE;
+                require("Lore repair requires an empty server. Pause transfers and keep players offline.",
+                    !scanLore || Bukkit.getOnlinePlayers().isEmpty());
                 World world = args.length == 4 ? Bukkit.getWorld(args[3]) : null;
                 require("World is not loaded.", args.length == 3 || world != null);
-                new Batch(sender, world, null).start();
+                new Batch(sender, world, null, scanLore).start();
                 return;
             } else if (args.length == 6 || lore) {
                 int offset = lore ? 3 : 2;
@@ -114,7 +117,7 @@ public final class QuantumItemDoctor {
                 location = new Location(world, Integer.parseInt(args[offset + 1]), Integer.parseInt(args[offset + 2]),
                     Integer.parseInt(args[offset + 3]));
             } else {
-                sender.sendMessage("Usage: networks doctor quantum [lore] <world> <x> <y> <z> or networks doctor quantum bulk [world]");
+                sender.sendMessage("Usage: networks doctor quantum [lore] <world> <x> <y> <z> or networks doctor quantum <bulk|bulk-lore> [world]");
                 return;
             }
 
@@ -133,6 +136,21 @@ public final class QuantumItemDoctor {
         }
     }
 
+    enum BulkMode { MODEL, LORE }
+
+    static BulkMode bulkMode(String[] args) {
+        if (args.length != 3 && args.length != 4) return null;
+        if ("bulk".equalsIgnoreCase(args[2])) return BulkMode.MODEL;
+        return "bulk-lore".equalsIgnoreCase(args[2]) ? BulkMode.LORE : null;
+    }
+
+    // An asynchronous read belongs to exactly one index of the immutable confirmation list.
+    record SlotRead(int index, CompletableFuture<?> receipt) {
+        CompletableFuture<?> forEntry(int current) {
+            return index == current ? receipt : null;
+        }
+    }
+
     /** Read a rolling catalog for preview. Confirmation consumes only the frozen entries. */
     private static final class Batch extends BukkitRunnable {
         private final CommandSender sender;
@@ -145,11 +163,14 @@ public final class QuantumItemDoctor {
         private int skipped;
         private int updated;
         private long retained;
-        private CompletableFuture<?> reading;
+        private SlotRead slotRead;
+        private final boolean scanLore;
+        private final Map<String, Integer> reasons = new java.util.LinkedHashMap<>();
         private CompletableFuture<?> saving;
         private long submitted;
 
-        Batch(CommandSender sender, World world, Preview approved) {
+        Batch(CommandSender sender, World world, Preview approved, boolean scanLore) {
+            this.scanLore = scanLore;
             this.sender = sender;
             this.world = world;
             this.approved = approved;
@@ -183,6 +204,11 @@ public final class QuantumItemDoctor {
         }
 
         private void scan() {
+            if (scanLore && !Bukkit.getOnlinePlayers().isEmpty()) {
+                reset();
+                sender.sendMessage("Quantum lore preview cancelled. Keep players offline.");
+                return;
+            }
             long start = System.nanoTime();
             for (int i = 0; i < 4 && (i == 0 || System.nanoTime() - start < 2_000_000L); i++) {
                 if (!cursor.hasNext() || selected.size() == MAX_BATCH) {
@@ -190,6 +216,7 @@ public final class QuantumItemDoctor {
                     reset();
                     sender.sendMessage("Quantum bulk preview: " + selected.size() + " eligible, " + skipped
                         + " skipped, " + deferred + " over byte budget." + (more ? " Batch full. Preview again for remaining caches." : ""));
+                    reasons.forEach((reason, count) -> sender.sendMessage("Quantum skipped x" + count + " | " + reason));
                     for (Entry entry : selected) sender.sendMessage(describe(entry));
                     if (!selected.isEmpty()) offer(sender, selected, true);
                     return;
@@ -201,10 +228,11 @@ public final class QuantumItemDoctor {
                 try {
                     synchronized (cache) {
                         if (getCaches().get(loc) != cache || cache.getAmountLong() <= 0) {
+                            reasons.merge("Empty or replaced cache.", 1, Integer::sum);
                             skipped++;
                             continue;
                         }
-                        State state = inspect(loc, cache, false, null);
+                        State state = inspect(loc, cache, scanLore, null);
                         long size = state.payloadBytes();
                         if (size > MAX_BYTES - retained) {
                             deferred++;
@@ -214,6 +242,7 @@ public final class QuantumItemDoctor {
                         retained += size;
                     }
                 } catch (Refused failure) {
+                    reasons.merge(failure.getMessage(), 1, Integer::sum);
                     skipped++;
                 }
             }
@@ -222,12 +251,14 @@ public final class QuantumItemDoctor {
         // Poll from the server thread. Never carry a cache monitor over a database read.
         private byte[][] originalSlots(State state) {
             require("Storage changed. Preview again.", Bukkit.getOnlinePlayers().isEmpty() && state.revisionsMatch(0, 0));
+            CompletableFuture<?> reading = slotRead == null ? null : slotRead.forEntry(processed);
             if (reading == null) {
                 try {
                     var controller = Slimefun.getDatabaseManager().getBlockDataController();
                     Method read = controller.getClass().getMethod("readQuantumLoreAsync", SlimefunBlockData.class);
                     reading = (CompletableFuture<?>) read.invoke(controller, state.data);
                     require("No inventory read receipt.", reading != null);
+                    slotRead = new SlotRead(processed, reading);
                     submitted = System.nanoTime();
                     return null;
                 } catch (ReflectiveOperationException failure) {
@@ -426,6 +457,7 @@ public final class QuantumItemDoctor {
         recipe.setAmount(1);
         byte[] reference = fresh.serializeAsBytes();
         require("Recipe differs from the registered item.", Arrays.equals(reference, recipe.serializeAsBytes()));
+        require("Already matches the registered item.", !Arrays.equals(before, reference));
         ItemStack candidate = old.clone();
         String change;
         if (lore) {

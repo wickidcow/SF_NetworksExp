@@ -1,15 +1,41 @@
 package io.github.sefiraat.networks.slimefun.network;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.mockito.Mockito.*;
 
+import java.util.concurrent.CompletableFuture;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 
 class QuantumItemDoctorTest {
+    @Test void bulkLoreIsExplicitAndDoesNotShadowWorldNames() {
+        assertEquals(QuantumItemDoctor.BulkMode.MODEL,
+            QuantumItemDoctor.bulkMode(new String[]{"doctor", "quantum", "bulk", "lore"}));
+        assertEquals(QuantumItemDoctor.BulkMode.LORE,
+            QuantumItemDoctor.bulkMode(new String[]{"doctor", "quantum", "BULK-LORE"}));
+        assertEquals(QuantumItemDoctor.BulkMode.LORE,
+            QuantumItemDoctor.bulkMode(new String[]{"doctor", "quantum", "bulk-lore", "world"}));
+        assertNull(QuantumItemDoctor.bulkMode(new String[]{"doctor", "quantum", "bulk-lore", "world", "extra"}));
+        assertNull(QuantumItemDoctor.bulkMode(new String[]{"doctor", "quantum", "confirm", "token"}));
+    }
+
+    @Test void nextStoreNeverReceivesPreviousReadEvenAfterASkip() {
+        var receipt = new CompletableFuture<byte[][]>();
+        var read = new QuantumItemDoctor.SlotRead(0, receipt);
+        assertSame(receipt, read.forEntry(0));
+        assertNull(read.forEntry(1));
+        receipt.complete(new byte[][]{{1}, {2}});
+        assertNull(read.forEntry(1));
+        assertNull(new QuantumItemDoctor.SlotRead(1, CompletableFuture.failedFuture(
+            new IllegalStateException())).forEntry(2));
+    }
+
     @Test void loreRequiresAnExactStackablePhysicalWitness() {
         ItemStack old = mock(ItemStack.class);
         ItemStack fresh = mock(ItemStack.class);
