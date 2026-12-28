@@ -30,8 +30,6 @@ import io.github.thebusybiscuit.slimefun4.libraries.dough.data.persistent.Persis
 import io.github.thebusybiscuit.slimefun4.libraries.dough.protection.Interaction;
 import io.github.thebusybiscuit.slimefun4.utils.ChatUtils;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
-import lombok.Getter;
-import lombok.Setter;
 import me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction;
 import me.mrCookieSlime.Slimefun.Objects.handlers.BlockTicker;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
@@ -70,6 +68,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
     public static final int INPUT_SLOT = 1;
     public static final int ITEM_SLOT = 4;
     public static final int ITEM_SET_SLOT = 13;
+    public static final int VOID_SLOT = 14;
     public static final int OUTPUT_SLOT = 7;
     private static final long[] SIZES =
         new long[]{
@@ -99,7 +98,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
     private static final int[] INPUT_SLOTS = new int[]{0, 2};
     private static final int[] ITEM_SLOTS = new int[]{3, 5};
     private static final int[] OUTPUT_SLOTS = new int[]{6, 8};
-    private static final int[] BACKGROUND_SLOTS = new int[]{9, 10, 11, 12, 14, 15, 16, 17};
+    private static final int[] BACKGROUND_SLOTS = new int[]{9, 10, 11, 12, 15, 16, 17};
 
     private static final Map<Location, QuantumCache> CACHES = new ConcurrentHashMap<>();
 
@@ -111,11 +110,17 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
 
     private final List<Integer> slotsToDrop = new ArrayList<>();
 
-    @Getter
     private final long maxAmount;
 
-    @Setter
     private boolean supportsCustomMaxAmount = false;
+
+    public long getMaxAmount() {
+        return maxAmount;
+    }
+
+    public void setSupportsCustomMaxAmount(boolean value) {
+        supportsCustomMaxAmount = value;
+    }
 
     public NetworkQuantumStorage(
         @NotNull ItemGroup itemGroup,
@@ -151,7 +156,8 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
         // Match the same monitor used by NetworkStorage.requestItem: reassignment
         // must not occur between its live-identity validation and item withdrawal.
         synchronized (cache) {
-            if (CACHES.get(blockMenu.getLocation()) != cache || cache.getAmountLong() > 0) {
+            if (CACHES.get(blockMenu.getLocation()) != cache || cache.getAmountLong() > 0
+                || occupied(blockMenu.getItemInSlot(OUTPUT_SLOT))) {
                 return;
             }
             final ItemStack storedTemplate = itemStack.clone();
@@ -192,7 +198,6 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
     @Nullable
     public static ItemStack getItemStack(@NotNull QuantumCache cache, @NotNull BlockMenu blockMenu) {
         if (cache.getItemStack() == null
-            || cache.getAmountLong() <= 0
             || isNestedQuantumStorage(cache.getItemStack())) {
             return null;
         }
@@ -249,10 +254,33 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
     }
 
     public static void updateDisplayItem(@NotNull BlockMenu menu, @NotNull QuantumCache cache) {
-        menu.replaceExistingItem(ITEM_SLOT, renderDisplay(cache.getItemStack(), cache));
+        synchronized (cache) {
+            menu.replaceExistingItem(ITEM_SLOT, renderDisplay(cache.getItemStack(), cache, menu));
+        }
+    }
+
+    private static boolean occupied(ItemStack stack) {
+        return stack != null && !stack.getType().isAir() && stack.getAmount() > 0;
+    }
+
+    // Output is physical inventory. Never write this sum to stored_amount or portable storage.
+    public static long visibleAmount(QuantumCache cache, BlockMenu menu) {
+        synchronized (cache) {
+            ItemStack output = menu.getItemInSlot(OUTPUT_SLOT);
+            return cache.getAmountLong() + (cache.getItemStack() != null && occupied(output)
+                && StackUtils.itemsMatch(cache, output) ? output.getAmount() : 0);
+        }
+    }
+
+    static ItemStack renderDisplay(ItemStack cachedItem, QuantumCache cache, BlockMenu menu) {
+        return renderDisplay(cachedItem, cache, visibleAmount(cache, menu));
     }
 
     static ItemStack renderDisplay(ItemStack cachedItem, QuantumCache cache) {
+        return renderDisplay(cachedItem, cache, cache.getAmountLong());
+    }
+
+    private static ItemStack renderDisplay(ItemStack cachedItem, QuantumCache cache, long total) {
         final boolean hasStoredItem = cachedItem != null && !cachedItem.getType().isAir();
         final ItemStack displayItem = hasStoredItem
             ? cachedItem.clone()
@@ -273,8 +301,8 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
         lore.add(Component.empty());
         lore.add(
             Component.text("Stored: ", NamedTextColor.GRAY)
-                .append(Component.text(String.format(Locale.US, "%,d", cache.getAmountLong()), NamedTextColor.YELLOW))
-                .append(Component.text(" / ", NamedTextColor.GRAY))
+                .append(Component.text(String.format(Locale.US, "%,d", total), NamedTextColor.YELLOW))
+                .append(Component.text("  •  Reserve limit: ", NamedTextColor.GRAY))
                 .append(Component.text(String.format(Locale.US, "%,d", cache.getLimitLong()), NamedTextColor.GOLD))
         );
         lore.add(
@@ -385,7 +413,8 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
             return;
         }
         synchronized (cache) {
-            if (CACHES.get(blockMenu.getLocation()) != cache || cache.getAmountLong() > 0) {
+            if (CACHES.get(blockMenu.getLocation()) != cache || cache.getAmountLong() > 0
+                || occupied(blockMenu.getItemInSlot(OUTPUT_SLOT))) {
                 player.sendMessage(
                     Lang.getString("messages.unsupported-operation.quantum_storage.quantum_storage_not_empty"));
                 return;
@@ -467,15 +496,27 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
             return;
         }
 
-        if (blockMenu.hasViewer()) {
-            updateDisplayItem(blockMenu, cache);
-        }
-
         // Move items from the input slot into the card
         final ItemStack input = blockMenu.getItemInSlot(INPUT_SLOT);
-        if (input != null && input.getType() != Material.AIR) {
+        final boolean incoming = occupied(input);
+        boolean changed = false;
+        if (incoming) {
+            // Only a direct input slot may claim an empty unit. Never claim arbitrary network traffic.
+            if (cache.getItemStack() == null && cache.getAmountLong() == 0
+                && !occupied(blockMenu.getItemInSlot(OUTPUT_SLOT))
+                && !isDisplayItem(input) && !StackUtils.isBlacklisted(input) && !isNestedQuantumStorage(input)) {
+                SlimefunBlockData data = StorageCacheUtils.getBlock(blockMenu.getLocation());
+                if (data == null || data.getBlockMenu() != blockMenu) return;
+                String saved = data.getData(BS_AMOUNT);
+                if (saved != null && !saved.isBlank() && !"0".equals(saved)) return;
+                // Assign a template only. The normal admission path debits the input exactly once.
+                cache.setItemStack(input.asOne());
+                updateDisplayItem(blockMenu, cache);
+            }
+            int offered = input.getAmount();
             tryInputItem(blockMenu.getLocation(), new ItemStack[]{input}, cache);
-            blockMenu.markDirty();
+            changed = input.getAmount() != offered;
+            if (changed) blockMenu.markDirty();
         }
 
         // Output items. Reassignment may observe a transient zero count between
@@ -527,12 +568,27 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
                     }
                 }
                 if (committed > 0) {
+                    changed = true;
                     blockMenu.markDirty();
                 }
                 syncBlock(blockMenu.getLocation(), cache);
             }
         }
+        if (blockMenu.hasViewer() || changed) {
+            updateDisplayItem(blockMenu, cache);
+        }
         sendFeedback(blockMenu.getLocation(), FeedbackType.WORKING);
+    }
+
+    private static ItemStack voidButton(boolean enabled) {
+        ItemStack icon = new ItemStack(enabled ? Material.LIME_DYE : Material.RED_DYE);
+        ItemMeta meta = icon.getItemMeta();
+        meta.displayName(Component.text("Void Overflow: " + (enabled ? "Enabled" : "Disabled"),
+            enabled ? NamedTextColor.GREEN : NamedTextColor.RED));
+        meta.lore(List.of(Component.text("Excess matching items are permanently deleted when enabled.",
+            NamedTextColor.RED), Component.text(enabled ? "Click to disable" : "Click to enable", NamedTextColor.YELLOW)));
+        icon.setItemMeta(meta);
+        return icon;
     }
 
     private void toggleVoid(@NotNull BlockMenu blockMenu) {
@@ -541,7 +597,9 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
             return;
         }
         QuantumCacheLifecycle.withCurrent(CACHES, blockMenu.getLocation(), cache, current -> {
+            if (StorageCacheUtils.getMenu(blockMenu.getLocation()) != blockMenu) return;
             current.setVoidExcess(!current.isVoidExcess());
+            blockMenu.replaceExistingItem(VOID_SLOT, voidButton(current.isVoidExcess()));
             updateDisplayItem(blockMenu, current);
             syncBlock(blockMenu.getLocation(), current);
         });
@@ -589,6 +647,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
                     : Icon.QUANTUM_STORAGE_SET_ITEM;
                 addItem(ITEM_SET_SLOT, setItemItemstack, (p, slot, item, action) -> false);
                 addMenuClickHandler(ITEM_SLOT, ChestMenuUtils.getEmptyClickHandler());
+                addItem(VOID_SLOT, voidButton(false), (p, slot, item, action) -> false);
                 drawBackground(BACKGROUND_SLOTS);
             }
 
@@ -611,10 +670,14 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
 
             @Override
             public void newInstance(@NotNull BlockMenu menu, @NotNull Block block) {
+                menu.addMenuClickHandler(VOID_SLOT, (p, slot, item, action) -> {
+                    if (!action.isShiftClicked() && !action.isRightClicked()) toggleVoid(menu);
+                    return false;
+                });
                 menu.addMenuClickHandler(ITEM_SET_SLOT, (p, slot, item, action) -> {
                     final QuantumCache cache = CACHES.get(menu.getLocation());
                     if (action.isShiftClicked()) {
-                        toggleVoid(menu);
+                        return false;
                     } else if (cache != null
                         && cache.supportsCustomMaxAmount()
                         && p.getItemOnCursor().getType() == Material.AIR) {
@@ -674,6 +737,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
                     cache = addCache(menu);
                 }
                 if (cache != null) {
+                    menu.replaceExistingItem(VOID_SLOT, voidButton(cache.isVoidExcess()));
                     updateDisplayItem(menu, cache);
                 }
             }
@@ -843,7 +907,7 @@ public class NetworkQuantumStorage extends SpecialSlimefunItem implements Distin
             || isDisplayItem(itemStack)
             || StackUtils.isBlacklisted(itemStack)) {
             menu.addItem(ITEM_SLOT, ItemStackUtil.getCleanItem(Icon.QUANTUM_STORAGE_NO_ITEM));
-            return new QuantumCache(null, 0, maxAmount, false, this.supportsCustomMaxAmount);
+            return new QuantumCache(null, 0, maxAmount, voidExcess, this.supportsCustomMaxAmount);
         } else {
             final ItemStack clone = decodeDisplay(itemStack, supportsCustomMaxAmount);
             final QuantumCache cache =

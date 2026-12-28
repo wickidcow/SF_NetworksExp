@@ -371,7 +371,9 @@ public final class QuantumStorageDisplayManager {
                     continue;
                 }
                 item = cachedItem.clone();
-                amount = cache.getAmountLong();
+                var menu = StorageCacheUtils.getMenu(block.getLocation());
+                if (menu == null) continue;
+                amount = NetworkQuantumStorage.visibleAmount(cache, menu);
                 limit = cache.getLimitLong();
             }
 
@@ -381,9 +383,9 @@ public final class QuantumStorageDisplayManager {
                 getActualItemName(item)
                     .append(Component.text(" • ", NamedTextColor.DARK_GRAY))
                     .append(Component.text(amountText, NamedTextColor.YELLOW))
-                    .append(Component.text(" / ", NamedTextColor.GRAY))
+                    .append(Component.text(" stored • Reserve limit: ", NamedTextColor.GRAY))
                     .append(Component.text(limitText, NamedTextColor.GOLD))
-                    .append(Component.text(" stored", NamedTextColor.GRAY))
+
             );
         }
     }

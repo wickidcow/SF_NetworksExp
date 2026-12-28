@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.77 — Quantum Storage input and overflow (candidate)
+
+- The first eligible input selects the item in an unassigned, empty unit. Existing assignments stay in place until emptied and manually changed.
+- Stored totals include matching output items. The reserve limit still applies only to the internal reserve. Network stock and saved balances retain their existing format.
+- Left-click Void Overflow beside the item selector to toggle it. When enabled, excess matching items are permanently deleted. Shift-clicking the selector no longer changes this setting.
+- This candidate is for testing. Keep the addon bundle on 1.0.76 pending qualification.
+
 ## 1.0.76 — Quantum Storage output checks
 
 - `networks doctor items` now checks the physical output in slot 7 even when the reserve is zero. Count reserve and output once each. The display icon adds no stock.
