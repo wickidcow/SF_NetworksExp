@@ -61,6 +61,7 @@ Do **not** use `/reload` when changing Slimefun or Networks JARs.
 
 Run `/networks doctor items` from the console or with `networks.commands.doctor` or `networks.admin`. The manual `/networks doctor scan` also starts this check after its integrity report. Wait for the storage summary. The separate Slimefun inventory scan does not include these private templates.
 
+- **Quantum physical outputs** report slot 7 separately even for a zero reserve. The display icon contains no additional stock. Unavailable menus are skipped. A full output can remain after the reserve reaches zero.
 - **Quantum caches** cover loaded, nonempty caches. Samples show the world, coordinates, quantity and Slimefun ID. Empty, unloaded or retired cache entries count as skipped. The scan never loads chunks or opens portable quantum items.
 - **Drawer templates** cover the in-memory catalog, including templates shared by placed and portable drawers. A template number identifies one catalog entry, which can have multiple owners or no remaining stock. It is not a container balance. An unavailable catalog means coverage is incomplete.
 - **IE2 stored templates** cover loaded InfinityExpansion2 Storage Units in tiers 1 through 6. **IE2 physical buffers** show the input and output slots separately. Each sample lists the block, source and quantity. For example, 37 cached and 64 in output represent 101 items of the same type. The input may contain a different item. The summary counts templates and stacks. It never adds buffer counts to the cache balance.
@@ -68,7 +69,7 @@ Run `/networks doctor items` from the console or with `networks.commands.doctor`
 - **Protected aliases** show the saved ID and the current ID when both resolve to the same live definition. For example, IE2 can register `END_ESSENCE` as an alias for `IE_ENDER_ESSENCE`. The ID alone cannot establish that two items have equivalent metadata. The scan never substitutes the current item for an alias.
 - **Presentation** means only name, lore or custom model data differs from the registered item after comparing at the stored stack size. **Other** includes private metadata, material changes and customized items. **Unknown** means the ID is invalid or unavailable. **Untagged** includes vanilla items. Failures need separate investigation.
 
-Up to six differences per group are shown. This is a rolling read-only check of live caches, so transfers may change the results during a scan. It never authorizes replacement or changes quantities. Leave custom or owner-bound items intact. Quantum model repairs require a separate console preview and confirmation. For eligible drawer updates, use the backed-up maintenance procedure below.
+Samples show up to six distinct item IDs per group. This is a rolling read-only check of live caches, so transfers may change the results during a scan. It never authorizes replacement or changes quantities. Leave custom or owner-bound items intact. Quantum model repairs require a separate console preview and confirmation. For eligible drawer updates, use the backed-up maintenance procedure below.
 
 ### Update one loaded quantum storage model
 
@@ -78,6 +79,8 @@ Back up the world and Slimefun data first. Pause transfers to this machine, clos
 2. Run `networks doctor quantum <world> <x> <y> <z>` using its block coordinates. For example, `networks doctor quantum world 167 100 160`. Use a loaded world with a single-word name. If the display is stale, open and close the machine after transfers stop and preview again.
 3. Review the item ID, location, model change and stored count. To apply that one change, run the printed `networks doctor quantum confirm <token>` within 60 seconds. Any new preview or confirmation invalidates the preceding token.
 4. Check the machine and run the scan again. Confirmation verifies the live cache and menu slot. Check the saved result after a normal restart before rolling out more changes.
+
+Model previews leave physical buffers untouched. A proposed reserve change that would strand a currently stackable output is refused. With the matching Legacy preflight, Doctor also refuses unsettled display metadata before publishing the reserve. Earlier core builds provide the final save check only. Keep transfers paused and review the saved ledger if a check fails. Never replace or top up an output to force approval.
 
 An absent or zero model can become a single positive numeric model. For existing positive models, the exact item ID, previous number and target must match the checksum-pinned Slimefun Legacy v84 alias table. Other cores and changed tables cannot authorize positive replacements. The projected item must exactly match both its registered template and its recipe output. Differences in private data, names, lore, other model fields or material block the update. The command leaves the existing output stack alone, so items already withdrawn can still have the old model. A stock, output, template or owner change can invalidate the preview. Portable quantum stores and unloaded blocks are excluded.
 

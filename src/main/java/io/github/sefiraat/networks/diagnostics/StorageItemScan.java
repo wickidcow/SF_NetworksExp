@@ -1,5 +1,6 @@
 package io.github.sefiraat.networks.diagnostics;
 
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
 import com.ytdd9527.networksexpansion.utils.databases.DataSource;
 import io.github.sefiraat.networks.Networks;
 import io.github.sefiraat.networks.integrations.infinityexpansion2.IE2StorageInspection;
@@ -37,6 +38,8 @@ public final class StorageItemScan extends BukkitRunnable {
     private final Iterator<Integer> catalog = source == null ? java.util.Collections.emptyIterator()
         : source.doctorTemplateIds();
     private final Counts quantum = new Counts("Quantum caches");
+    private final Counts outputs = new Counts("Quantum physical outputs");
+    private int zeroReserve, emptyOutput, unavailable, replaced;
     private final Counts drawers = new Counts("Drawer templates");
 
     private final Counts ie2Templates = new Counts("IE2 stored templates");
@@ -61,7 +64,7 @@ public final class StorageItemScan extends BukkitRunnable {
         var scan = new StorageItemScan(sender);
         scan.runTaskTimer(Networks.getInstance(), 1L, 1L);
         active = scan;
-        sender.sendMessage("Networks storage scan started (read-only, loaded quantum caches, drawer catalog and available IE2 storage).");
+        sender.sendMessage("Networks storage scan started (read-only, loaded quantum caches and outputs, drawer catalog and available IE2 storage).");
     }
 
     static void reset() {
@@ -88,6 +91,10 @@ public final class StorageItemScan extends BukkitRunnable {
                 } else {
                     reset();
                     quantum.send(sender);
+                    outputs.send(sender);
+                    sender.sendMessage("Quantum details | zero reserve " + zeroReserve + " | empty output " + emptyOutput
+                        + " | unloaded " + unavailable + " | replaced " + replaced
+                        + ". Slot 7 is physical stock. Model previews cover only reserves.");
                     if (available()) drawers.send(sender);
                     else sender.sendMessage("Drawer catalog unavailable or retired. Drawer coverage incomplete.");
                     if (ie2 != null) {
@@ -145,35 +152,65 @@ public final class StorageItemScan extends BukkitRunnable {
     }
 
     private void inspectCache(Map.Entry<Location, QuantumCache> entry) {
+        Location location = entry.getKey();
+        QuantumCache cache = entry.getValue();
         try {
-            Location location = entry.getKey();
-            QuantumCache cache = entry.getValue();
             if (!NetworksDoctor.isLoaded(location)) {
+                unavailable++;
                 quantum.skipped++;
+                outputs.skipped++;
                 return;
             }
-            byte[] bytes;
             long amount;
+            byte[] bytes = null;
             synchronized (cache) {
                 if (NetworkQuantumStorage.getCaches().get(location) != cache) {
+                    replaced++;
                     quantum.skipped++;
+                    outputs.skipped++;
                     return;
                 }
                 amount = cache.getAmountLong();
                 if (amount == 0) {
+                    zeroReserve++;
                     quantum.skipped++;
-                    return;
+                } else {
+                    ItemStack stack = cache.getItemStack();
+                    if (amount < 0 || stack == null || stack.getType().isAir()) {
+                        quantum.failed++;
+                    } else {
+                        bytes = stack.serializeAsBytes();
+                    }
                 }
-                ItemStack stack = cache.getItemStack();
-                if (amount < 0 || stack == null || stack.getType().isAir()) {
-                    quantum.failed++;
-                    return;
-                }
-                bytes = stack.serializeAsBytes();
             }
-            quantum.inspect(NetworksDoctor.format(location) + " x" + amount, bytes);
+            // The last withdrawal into slot 7 can leave zero in the cache. Never count the
+            // status icon, or hold a transfer lock while resolving templates and comparing.
+            inspectOutput(location, cache);
+            if (bytes != null) quantum.inspect(NetworksDoctor.format(location) + " x" + amount, bytes);
         } catch (RuntimeException | LinkageError failure) {
             quantum.failed++;
+        }
+    }
+
+    private void inspectOutput(Location location, QuantumCache cache) {
+        try {
+            var data = StorageCacheUtils.getBlock(location);
+            if (NetworkQuantumStorage.getCaches().get(location) != cache
+                || data == null || !data.isDataLoaded() || data.isPendingRemove()
+                || !(SlimefunItem.getById(data.getSfId()) instanceof NetworkQuantumStorage storage)
+                || storage.isDisabled() || data.getBlockMenu() == null) {
+                outputs.skipped++;
+                return;
+            }
+            var output = data.getBlockMenu().getItemInSlot(NetworkQuantumStorage.OUTPUT_SLOT);
+            if (output == null || output.getType().isAir()) {
+                emptyOutput++;
+                outputs.skipped++;
+                return;
+            }
+            outputs.inspect(NetworksDoctor.format(location) + " output x" + output.getAmount(), output.serializeAsBytes());
+        } catch (RuntimeException | LinkageError failure) {
+            outputs.failed++;
         }
     }
 
@@ -198,6 +235,7 @@ public final class StorageItemScan extends BukkitRunnable {
         final String name;
         final List<String> samples = new ArrayList<>();
         int matched, presentation, other, unknown, untagged, skipped, failed, aliases;
+        final java.util.Set<String> sampledIds = new java.util.HashSet<>();
 
         Counts(String name) {
             this.name = name;
@@ -249,7 +287,7 @@ public final class StorageItemScan extends BukkitRunnable {
         }
 
         void sample(String where, String id, String reason) {
-            if (samples.size() < 6) samples.add(where + " " + id + " (" + reason + ")");
+            if (samples.size() < 6 && sampledIds.add(id)) samples.add(where + " " + id + " (" + reason + ")");
         }
 
         void send(CommandSender sender) {
