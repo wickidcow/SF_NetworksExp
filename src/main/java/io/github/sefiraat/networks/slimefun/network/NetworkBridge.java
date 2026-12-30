@@ -8,7 +8,6 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItemStack;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import lombok.Setter;
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.inventory.ItemStack;
@@ -56,7 +55,6 @@ public class NetworkBridge extends NetworkObject {
         super.postBreak(e);
         Location location = e.getBlock().getLocation();
         removeDisplay(location);
-        e.getBlock().setType(Material.AIR);
     }
 
     private void setupDisplay(@NotNull Location location) {

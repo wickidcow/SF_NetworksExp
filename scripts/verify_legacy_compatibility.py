@@ -239,14 +239,14 @@ require("extends RecipeChoice.ExactChoice" not in simple_recipe_choice,
         "SimpleRecipeChoice still extends final RecipeChoice.ExactChoice")
 require("implements RecipeChoice" in simple_recipe_choice, "SimpleRecipeChoice no longer implements RecipeChoice")
 # Public release metadata must move as one unit so JAR/plugin/workflow versions cannot drift.
-require(public_version == "1.0.76", "stable release version must be 1.0.76")
-require('version = "1.0.76"' in build, "stable Gradle version must be 1.0.76")
-require('VERSION: "1.0.76"' in build_workflow
-        and 'OUTPUT_NAME: "SF_Networks1.0.76.jar"' in build_workflow,
-        "stable workflow version/JAR name must be 1.0.76")
-require('VERSION: "1.0.76"' in compatibility_workflow
-        and 'OUTPUT_NAME: "SF_Networks1.0.76.jar"' in compatibility_workflow,
-        "stable compatibility version/JAR name must be 1.0.76")
+require(public_version == "1.0.77", "stable release version must be 1.0.77")
+require('version = "1.0.77"' in build, "stable Gradle version must be 1.0.77")
+require('VERSION: "1.0.77"' in build_workflow
+        and 'OUTPUT_NAME: "SF_Networks1.0.77.jar"' in build_workflow,
+        "stable workflow version/JAR name must be 1.0.77")
+require('VERSION: "1.0.77"' in compatibility_workflow
+        and 'OUTPUT_NAME: "SF_Networks1.0.77.jar"' in compatibility_workflow,
+        "stable compatibility version/JAR name must be 1.0.77")
 require("!contains(env.VERSION, '-rc')" in build_workflow,
         "RC builds must never publish a release even on manual/tag events")
 release_definition = yaml.safe_load(build_workflow)

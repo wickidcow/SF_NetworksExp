@@ -69,8 +69,6 @@ public class SmartPusher extends SpecialSlimefunItem implements AdminDebuggable 
                 if (blockMenu != null) {
                     blockMenu.dropItems(location, TEMPLATE_SLOTS);
                 }
-
-                Slimefun.getDatabaseManager().getBlockDataController().removeBlock(location);
             }
         });
     }

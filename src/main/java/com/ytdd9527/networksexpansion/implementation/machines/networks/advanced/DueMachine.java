@@ -73,8 +73,6 @@ public class DueMachine extends SpecialSlimefunItem implements AdminDebuggable {
                     blockMenu.dropItems(location, INPUT_SLOTS);
                     blockMenu.dropItems(location, OUTPUT_SLOTS);
                 }
-
-                Slimefun.getDatabaseManager().getBlockDataController().removeBlock(location);
             }
         });
     }

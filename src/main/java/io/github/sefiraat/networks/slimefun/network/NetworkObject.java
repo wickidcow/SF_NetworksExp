@@ -273,7 +273,8 @@ public abstract class NetworkObject extends SpecialSlimefunItem implements Admin
 
         PENDING_FIRST_TICK_LOCATIONS.remove(location);
         NetworkStorage.removeNode(location);
-        Slimefun.getDatabaseManager().getBlockDataController().removeBlock(location);
+        // Slimefun checks this block's owner again after the handler, then removes it
+        // and publishes the machine drop. Removing it here makes that check veto the break.
     }
 
     @OverridingMethodsMustInvokeSuper
