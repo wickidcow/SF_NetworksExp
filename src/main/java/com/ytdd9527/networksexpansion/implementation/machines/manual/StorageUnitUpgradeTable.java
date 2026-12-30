@@ -240,7 +240,6 @@ public class StorageUnitUpgradeTable extends SpecialSlimefunItem implements Admi
                     menu.dropItems(menu.getLocation(), inputSlots);
                     menu.dropItems(menu.getLocation(), outputSlot);
                 }
-                Slimefun.getDatabaseManager().getBlockDataController().removeBlock(l);
             }
         };
     }

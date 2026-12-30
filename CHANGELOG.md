@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.77 — Networks block drops
+
+- Breaking a Network Bridge, Network Cell, Grid or other affected node now returns the Networks block in survival. Silk Touch is optional. The bridge no longer clears its glass before Slimefun has accepted the break.
+- Networks still releases the machine's inventory and clears its runtime cache. Slimefun removes the saved block record and issues the machine drop once. The same fix covers the Smart Pusher, Due Machine and Storage Unit Upgrade Table.
+- Quantum Storage and bound drawers keep their existing storage and recovery rules.
+
 ## 1.0.76 — Quantum Storage output checks
 
 - `networks doctor items` now checks the physical output in slot 7 even when the reserve is zero. Count reserve and output once each. The display icon adds no stock.

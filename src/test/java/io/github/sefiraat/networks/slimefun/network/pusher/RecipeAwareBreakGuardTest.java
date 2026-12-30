@@ -172,7 +172,7 @@ class RecipeAwareBreakGuardTest {
         assertFalse(batches.containsKey(location));
         verify(menu).dropItems(location, 0);
         nodes.verify(() -> NetworkStorage.removeNode(location));
-        slimefun.verify(Slimefun::getDatabaseManager);
+        slimefun.verify(Slimefun::getDatabaseManager, never());
     }
 
     private ItemStack control(boolean enabled) throws ReflectiveOperationException {
