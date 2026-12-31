@@ -1902,6 +1902,10 @@ items:
     lore:
     - Contributed to the continued development
     - and maintenance of Networks Expansion.
+  NTW_EXPANSION_AUTHOR_WICKIDCOW:
+    name: Contributor wickidcow
+    lore:
+    - Maintains Networks Expansion for Slimefun Legacy.
   NTW_EXPANSION_CARGO_NODE_QUICK_TOOL:
     name: Network Expansion Cargo Node Quick Tool
     lore:

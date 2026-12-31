@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.78 — Networks guide contributors
+
+- Added wickidcow’s player head to Expansion Information in the Slimefun guide. The four existing credits keep their order.
+- This is a guide entry. No crafting, block drops or storage data changed.
+
 ## 1.0.77 — Networks block drops
 
 - Breaking a Network Bridge, Network Cell, Grid or other affected node now returns the Networks block in survival. Silk Touch is optional. The bridge no longer clears its glass before Slimefun has accepted the break.

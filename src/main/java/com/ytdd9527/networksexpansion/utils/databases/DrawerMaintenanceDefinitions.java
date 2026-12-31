@@ -44,7 +44,7 @@ import org.jetbrains.annotations.NotNull;
  */
 public final class DrawerMaintenanceDefinitions {
     private static final int ORIGINAL_STACK_FIELDS = 72;
-    private static final int EXPANSION_STACK_FIELDS = 216;
+    private static final int EXPANSION_STACK_FIELDS = 217;
     private static final String NEVER_REGISTERED_EXPANSION_FIELD = "LINKER_GRID";
 
     private DrawerMaintenanceDefinitions() {}

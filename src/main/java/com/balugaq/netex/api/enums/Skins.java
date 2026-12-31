@@ -60,7 +60,9 @@ public enum Skins {
     BRIDGE_CORNER_RIM("59f37f1cbd47c3504511bf33c58c3a252b60713ec5fc5433d887d4a0d996210"),
     @Deprecated
     // https://minecraft-heads.com/custom-heads/head/45398-mithril-infused-drill-tank
-    NE_MODEL_CAPACITOR_5("ecb316f7a227a8c59d58ae0dd6768fe4fa546d55b9cfdd56cfe40b6586d81c24");
+    NE_MODEL_CAPACITOR_5("ecb316f7a227a8c59d58ae0dd6768fe4fa546d55b9cfdd56cfe40b6586d81c24"),
+    // WickidCow, UUID f1ab321a-4059-40ea-bc01-99be4d61a8a0
+    AUTHOR_WICKIDCOW("75ddcc4d2ad747056755ae3f615e70b8a13be49a1da116f591291ea5b8c09842");
 
     @Getter
     public static final Skins[] cachedValues = values();

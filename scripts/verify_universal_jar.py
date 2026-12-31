@@ -145,6 +145,10 @@ def main() -> int:
                 raise SystemExit("1.0 Legacy startup database backup defaults are missing")
 
             item_ids = sorted((locale.get("items") or {}).keys())
+            # The original baseline stays immutable for older JARs.
+            version = str(plugin.get("version", "")).split("-", 1)[0]
+            if version.startswith("1.0.") and version[4:].isdigit() and int(version[4:]) >= 78:
+                baseline_ids = sorted([*baseline_ids, "NTW_EXPANSION_AUTHOR_WICKIDCOW"])
             if item_ids != baseline_ids:
                 missing = sorted(set(baseline_ids) - set(item_ids))
                 unexpected = sorted(set(item_ids) - set(baseline_ids))
