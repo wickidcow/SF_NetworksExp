@@ -1171,6 +1171,9 @@ public class ExpansionItems {
     public static final SpecialSlimefunItem AUTHOR_YITOUDAIDAI =
         new AuthorHead(ExpansionItemsMenus.MENU_TROPHY, ExpansionItemStacks.AUTHOR_YITOUDAIDAI);
 
+    public static final SpecialSlimefunItem AUTHOR_WICKIDCOW =
+        new AuthorHead(ExpansionItemsMenus.MENU_TROPHY, ExpansionItemStacks.AUTHOR_WICKIDCOW);
+
     public static final SpecialSlimefunItem AUTHOR_TINALNESS = new AuthorHead(
         ExpansionItemsMenus.MENU_TROPHY,
         ExpansionItemStacks.AUTHOR_TINALNESS,

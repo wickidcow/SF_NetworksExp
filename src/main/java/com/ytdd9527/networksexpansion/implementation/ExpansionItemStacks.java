@@ -357,6 +357,8 @@ public class ExpansionItemStacks {
         Theme.random(Lang.getItem("NTW_EXPANSION_AUTHOR_YITOUDAIDAI", Material.PLAYER_HEAD), Theme.GUIDE);
     public static final SlimefunItemStack AUTHOR_TINALNESS =
         Theme.random(Lang.getItem("NTW_EXPANSION_AUTHOR_TINALNESS", Skins.AUTHOR_TINALNESS.getHash()), Theme.GUIDE);
+    public static final SlimefunItemStack AUTHOR_WICKIDCOW =
+        Theme.random(Lang.getItem("NTW_EXPANSION_AUTHOR_WICKIDCOW", Skins.AUTHOR_WICKIDCOW.getHash()), Theme.GUIDE);
     // Cargo Nodes
     public static final SlimefunItemStack CARGO_NODE_QUICK_TOOL =
         Theme.random(Lang.getItem("NTW_EXPANSION_CARGO_NODE_QUICK_TOOL", Material.BONE), Theme.MACHINE);

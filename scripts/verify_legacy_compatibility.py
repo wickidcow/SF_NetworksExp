@@ -239,14 +239,14 @@ require("extends RecipeChoice.ExactChoice" not in simple_recipe_choice,
         "SimpleRecipeChoice still extends final RecipeChoice.ExactChoice")
 require("implements RecipeChoice" in simple_recipe_choice, "SimpleRecipeChoice no longer implements RecipeChoice")
 # Public release metadata must move as one unit so JAR/plugin/workflow versions cannot drift.
-require(public_version == "1.0.77", "stable release version must be 1.0.77")
-require('version = "1.0.77"' in build, "stable Gradle version must be 1.0.77")
-require('VERSION: "1.0.77"' in build_workflow
-        and 'OUTPUT_NAME: "SF_Networks1.0.77.jar"' in build_workflow,
-        "stable workflow version/JAR name must be 1.0.77")
-require('VERSION: "1.0.77"' in compatibility_workflow
-        and 'OUTPUT_NAME: "SF_Networks1.0.77.jar"' in compatibility_workflow,
-        "stable compatibility version/JAR name must be 1.0.77")
+require(public_version == "1.0.78", "stable release version must be 1.0.78")
+require('version = "1.0.78"' in build, "stable Gradle version must be 1.0.78")
+require('VERSION: "1.0.78"' in build_workflow
+        and 'OUTPUT_NAME: "SF_Networks1.0.78.jar"' in build_workflow,
+        "stable workflow version/JAR name must be 1.0.78")
+require('VERSION: "1.0.78"' in compatibility_workflow
+        and 'OUTPUT_NAME: "SF_Networks1.0.78.jar"' in compatibility_workflow,
+        "stable compatibility version/JAR name must be 1.0.78")
 require("!contains(env.VERSION, '-rc')" in build_workflow,
         "RC builds must never publish a release even on manual/tag events")
 release_definition = yaml.safe_load(build_workflow)
@@ -1344,9 +1344,17 @@ require(not CJK.search(locale_text), "en-US.yml contains CJK characters")
 require("not_enough_items: Not enough items" in locale_text,
         "missing Networks remote/deposit feedback localization")
 
-current_ids = sorted((locale.get("items") or {}).keys())
-require(current_ids == baseline_ids, f"item-ID drift detected: expected {len(baseline_ids)}, found {len(current_ids)}")
-require(len(current_ids) == len(baseline_ids), f"expected {len(baseline_ids)} item IDs, found {len(current_ids)}")
+# Keep every historical ID. This guide-only head is the sole addition to the original catalog.
+contributor_id = "NTW_EXPANSION_AUTHOR_WICKIDCOW"
+items = locale.get("items") or {}
+expected_ids = sorted([*baseline_ids, contributor_id])
+require(sorted(items) == expected_ids, "Networks item-ID drift outside the historical catalog and wickidcow head")
+require(items.get(contributor_id, {}).get("name") == "Contributor wickidcow",
+        "Networks guide must credit wickidcow")
+authors = setup_util.split("ExpansionItemsMenus.SUB_MENU_AUTHOR.addTo(", 1)[-1].split(");", 1)[0]
+require(re.findall(r"ExpansionItems.AUTHOR_(\w+)\.registerThis\(\)", authors) ==
+        ["SEFIRAAT", "YBW0014", "YITOUDAIDAI", "TINALNESS", "WICKIDCOW"],
+        "Networks contributor guide must keep the original four entries and append wickidcow")
 verify_locale_structure(source_locale, locale)
 
 allowed_cjk = {ROOT / "scripts/localization/zh-CN-source.yml"}
@@ -1369,7 +1377,7 @@ if ERRORS:
     sys.exit(1)
 
 print(
-    f"Networks 1.0 Legacy verification passed: {len(current_ids)} item IDs, Legacy build and Gugu compatibility, "
+    f"Networks 1.0 Legacy verification passed: {len(items)} item IDs, Legacy build and Gugu compatibility, "
     "Java 21, Paper 1.21.11, transaction safety, persistence recovery, controller hardening, and IE2 storage integration."
 )
 

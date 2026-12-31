@@ -35,13 +35,14 @@ class DrawerMaintenanceDefinitionsTest {
 
     @Test
     void expansionStackCatalogMatchesEveryActualSetupRegistrationAndPlaceholder() throws Exception {
-        var available = names(DrawerMaintenanceDefinitions.stackFields(ExpansionItemStacks.class, 216));
-        assertEquals(216, available.size());
+        var available = names(DrawerMaintenanceDefinitions.stackFields(ExpansionItemStacks.class, 217));
+        assertEquals(217, available.size());
         assertTrue(available.remove("LINKER_GRID"));
         String source = Files.readString(Path.of(
                 "src/main/java/com/ytdd9527/networksexpansion/setup/SetupUtil.java"));
         var selected = match(source, "ExpansionItems\\.([A-Z_0-9]+)\\.registerThis\\(\\)");
-        assertEquals(214, selected.size());
+        assertEquals(215, selected.size());
+        assertTrue(selected.contains("AUTHOR_WICKIDCOW"));
         assertTrue(selected.add("PLACEHOLDER_ITEM"));
         assertEquals(available, selected,
                 "Review any new expansion item or unregistered template before private repair");
@@ -51,7 +52,7 @@ class DrawerMaintenanceDefinitionsTest {
     void onlyFinalPublicStaticSlimefunTemplatesAreConsideredForMaintenance() {
         for (Class<?> source : new Class<?>[] {NetworksSlimefunItemStacks.class, ExpansionItemStacks.class}) {
             for (var field : DrawerMaintenanceDefinitions.stackFields(
-                    source, source == NetworksSlimefunItemStacks.class ? 72 : 216)) {
+                    source, source == NetworksSlimefunItemStacks.class ? 72 : 217)) {
                 assertTrue(Modifier.isPublic(field.getModifiers()));
                 assertTrue(Modifier.isStatic(field.getModifiers()));
                 assertTrue(Modifier.isFinal(field.getModifiers()));
@@ -65,7 +66,9 @@ class DrawerMaintenanceDefinitionsTest {
         assertThrows(IllegalStateException.class,
                 () -> DrawerMaintenanceDefinitions.stackFields(NetworksSlimefunItemStacks.class, 71));
         assertThrows(IllegalStateException.class,
-                () -> DrawerMaintenanceDefinitions.stackFields(ExpansionItemStacks.class, 217));
+                () -> DrawerMaintenanceDefinitions.stackFields(ExpansionItemStacks.class, 216));
+        assertThrows(IllegalStateException.class,
+                () -> DrawerMaintenanceDefinitions.stackFields(ExpansionItemStacks.class, 218));
     }
 
     @Test
