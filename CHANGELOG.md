@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.79 — Exact InfinityExpansion2 storage counts
+
+- Both grid styles show the full reserve plus matching output across all ten IE2 storage tiers, including counts above 2,147,483,647. Pending input stays out of the total.
+- Switching Monitors abbreviate a network count only when the label preserves the exact quantity.
+- `/networks doctor items` checks registered tiers 7–10 and reports each reserve and its physical buffers separately. Six-tier IE2 builds remain supported.
+
 ## 1.0.78 — Networks guide contributors
 
 - Added wickidcow’s player head to Expansion Information in the Slimefun guide. The four existing credits keep their order.

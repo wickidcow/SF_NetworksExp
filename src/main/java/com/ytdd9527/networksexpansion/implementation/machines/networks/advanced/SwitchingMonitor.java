@@ -125,19 +125,17 @@ public class SwitchingMonitor extends NetworkObject implements HangingBlock, Pla
             return null;
         }
 
-        if (amount < K) {
-            return original + SLASH + amount;
-        }
-        if (amount < M) {
+        // Use a compact label only when it represents the entire network count.
+        if (amount >= K && amount < M && amount % K == 0) {
             return original + SLASH + amount / K + "k";
         }
-        if (amount < B) {
+        if (amount >= M && amount < B && amount % M == 0) {
             return original + SLASH + amount / M + "m";
         }
-        if (amount < T) {
+        if (amount >= B && amount < T && amount % B == 0) {
             return original + SLASH + amount / B + "b";
         }
-        if (amount < Q) {
+        if (amount >= T && amount < Q && amount % T == 0) {
             return original + SLASH + amount / T + "t";
         }
         return original + SLASH + amount;

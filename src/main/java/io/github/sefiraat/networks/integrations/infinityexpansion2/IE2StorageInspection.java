@@ -16,10 +16,12 @@ import org.bukkit.inventory.ItemStack;
 /** Primary-thread, one cache at a time. Never expose live IE2 item objects to the scanner. */
 public final class IE2StorageInspection {
     private static final PositionAccessorCache POSITIONS = new PositionAccessorCache();
+    private static final int ORIGINAL_TIERS = 6;
+    private static final int MAX_TIERS = 10;
 
     public enum Source { CACHE, INPUT, OUTPUT }
 
-    public record Sample(Source source, int amount, byte[] bytes) { }
+    public record Sample(Source source, long amount, byte[] bytes) { }
     public record Observation(Location location, boolean held, List<Sample> samples) { }
 
     private final InfinityExpansion2Integration adapter;
@@ -33,9 +35,9 @@ public final class IE2StorageInspection {
         this.adapter = adapter;
     }
 
-    /** One of the six published storage tiers, or an entry in the current tier. */
+    /** Visit the original tiers and any registered expansion tiers, one step at a time. */
     public boolean hasNext() {
-        return entries.hasNext() || tier < 6;
+        return entries.hasNext() || tier < MAX_TIERS;
     }
 
     public int tier() {
@@ -52,6 +54,7 @@ public final class IE2StorageInspection {
         current = null;
         if (!entries.hasNext()) {
             unit = SlimefunItem.getById("IE_STORAGE_UNIT_" + ++tier);
+            if (unit == null && tier > ORIGINAL_TIERS) return null;
             if (unit == null || !adapter.isStorageUnit(unit)) {
                 throw new IllegalStateException("Missing IE2 storage tier " + tier);
             }

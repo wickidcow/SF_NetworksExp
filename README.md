@@ -57,6 +57,10 @@ Back up the complete server before replacing an established Networks build. Test
 
 Do **not** use `/reload` when changing Slimefun or Networks JARs.
 
+### Read InfinityExpansion2 storage counts
+
+Both grid styles show the reserve plus matching items already in the output slot. Pending input is excluded. With the ten-tier Legacy build of IE2, a tier 10 unit holding 137,438,953,408 in reserve and 64 in output shows **137,438,953,472**. The capacity limits the reserve, so a full reserve can have additional items in output. Switching Monitors abbreviate network totals only when the label remains exact.
+
 ### Inspect storage items while the server is running
 
 Run `/networks doctor items` from the console or with `networks.commands.doctor` or `networks.admin`. The manual `/networks doctor scan` also starts this check after its integrity report. Wait for the storage summary. The separate Slimefun inventory scan does not include these private templates.
@@ -64,7 +68,7 @@ Run `/networks doctor items` from the console or with `networks.commands.doctor`
 - **Quantum physical outputs** report slot 7 separately even for a zero reserve. The display icon contains no additional stock. Unavailable menus are skipped. A full output can remain after the reserve reaches zero.
 - **Quantum caches** cover loaded, nonempty caches. Samples show the world, coordinates, quantity and Slimefun ID. Empty, unloaded or retired cache entries count as skipped. The scan never loads chunks or opens portable quantum items.
 - **Drawer templates** cover the in-memory catalog, including templates shared by placed and portable drawers. A template number identifies one catalog entry, which can have multiple owners or no remaining stock. It is not a container balance. An unavailable catalog means coverage is incomplete.
-- **IE2 stored templates** cover loaded InfinityExpansion2 Storage Units in tiers 1 through 6. **IE2 physical buffers** show the input and output slots separately. Each sample lists the block, source and quantity. For example, 37 cached and 64 in output represent 101 items of the same type. The input may contain a different item. The summary counts templates and stacks. It never adds buffer counts to the cache balance.
+- **IE2 stored templates** cover loaded InfinityExpansion2 Storage Units in tiers 1–6 and any registered tiers 7–10. Older six-tier builds remain supported. **IE2 physical buffers** show the input and output slots separately. Each sample lists the block, source and quantity. The summary counts templates and stacks. It never adds buffer counts to the cache balance.
 - **IE2 holds** skip the entire unit, including both buffers, if IE2 reports a transfer in progress, an unresolved balance or missing safety checks. Wait for transfers to finish and scan again. If the hold persists, inspect the owning addon before moving items. Missing tiers, changed cache catalogs and unreadable storage can leave coverage incomplete. Doctor never loads offline chunks or writes to IE2 storage.
 - **Protected aliases** show the saved ID and the current ID when both resolve to the same live definition. For example, IE2 can register `END_ESSENCE` as an alias for `IE_ENDER_ESSENCE`. The ID alone cannot establish that two items have equivalent metadata. The scan never substitutes the current item for an alias.
 - **Presentation** means only name, lore or custom model data differs from the registered item after comparing at the stored stack size. **Other** includes private metadata, material changes and customized items. **Unknown** means the ID is invalid or unavailable. **Untagged** includes vanilla items. Failures need separate investigation.
