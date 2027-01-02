@@ -173,10 +173,14 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
             for (int slot : getOutputSlots(storageUnit)) {
                 final ItemStack output = menu.getItemInSlot(slot);
                 if (isUsable(output)) {
-                    if (template == null) {
+                    // A drained cache can still remember the previous item.
+                    if (template == null || totalAmount == 0L) {
                         template = one(output);
                     }
                     if (sameItem(template, output)) {
+                        if (totalAmount > Long.MAX_VALUE - output.getAmount()) {
+                            return null; // An invalid persisted counter must never wrap into a usable balance.
+                        }
                         totalAmount += output.getAmount();
                     }
                 }
@@ -281,10 +285,12 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
 
     IE2StorageInspection.Sample doctorTemplate(Object cache) throws ReflectiveOperationException {
         CacheAccessors api = getCacheAccessors(cache.getClass());
-        if (api.getItemStack() == null || api.getAmount() == null || api.getLimit() == null
-            || !(invoke(api.getAmount(), cache) instanceof Integer amount)
-            || !(invoke(api.getLimit(), cache) instanceof Integer limit)
-            || limit <= 0 || amount < 0 || amount > limit) {
+        if (api.getItemStack() == null || api.getAmount() == null || api.getLimit() == null) {
+            throw new ReflectiveOperationException("IE2 cache balance unavailable");
+        }
+        long amount = inspectionBalance(api.getAmount(), cache);
+        long limit = inspectionBalance(api.getLimit(), cache);
+        if (limit <= 0 || amount < 0 || amount > limit) {
             throw new ReflectiveOperationException("IE2 cache balance unavailable");
         }
         if (amount == 0) return null;
@@ -299,7 +305,7 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
         @NotNull SlimefunItem storageUnit
     ) throws ReflectiveOperationException {
         final StorageUnitAccessors accessors = accessorsFor(storageUnit);
-        final int unitCapacity = Math.max(1, invokeNumber(accessors.getCapacity(), storageUnit).intValue());
+        final long unitCapacity = Math.max(1L, invokeNumber(accessors.getCapacity(), storageUnit).longValue());
         final StorageSnapshot persisted = persistedSnapshot(location, unitCapacity);
 
         final Method cachesMethod = accessors.getCaches();
@@ -333,16 +339,16 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
                 }
             }
 
-            final int amount = Math.max(0, invokeNumber(cacheApi.getAmount(), cache).intValue());
-            int limit = unitCapacity;
+            final long amount = Math.max(0L, invokeNumber(cacheApi.getAmount(), cache).longValue());
+            long limit = unitCapacity;
             if (cacheApi.getLimit() != null) {
-                final int cacheLimit = invokeNumber(cacheApi.getLimit(), cache).intValue();
+                final long cacheLimit = invokeNumber(cacheApi.getLimit(), cache).longValue();
                 if (cacheLimit > 0) {
                     limit = cacheLimit;
                 }
             }
             discoveryDiagnostic = null;
-            return new StorageSnapshot(item, amount, Math.max(1, limit));
+            return new StorageSnapshot(item, amount, limit);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError exception) {
             // Cache internals are not part of the required bridge contract. Keep IE2 active and fall back
             // to its persisted amount rather than disabling the entire optional integration.
@@ -351,22 +357,21 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
         }
     }
 
-    private static @NotNull StorageSnapshot persistedSnapshot(@NotNull Location location, int unitCapacity) {
-        int amount = 0;
+    private static @NotNull StorageSnapshot persistedSnapshot(@NotNull Location location, long unitCapacity) {
+        long amount = 0L;
         try {
             final SlimefunBlockData blockData = StorageCacheUtils.getBlock(location);
             if (blockData != null) {
                 final String value = blockData.getData(BS_AMOUNT);
                 if (value != null && !value.isBlank()) {
-                    final long parsed = Long.parseLong(value);
-                    amount = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, parsed));
+                    amount = Math.max(0L, Long.parseLong(value));
                 }
             }
         } catch (RuntimeException | LinkageError ignored) {
             // A malformed or unavailable preview-specific persistence value simply means zero cached amount.
             // The real menu output is still counted by getBarrel().
         }
-        return new StorageSnapshot(null, amount, Math.max(1, unitCapacity));
+        return new StorageSnapshot(null, amount, unitCapacity);
     }
 
     private @Nullable Object findCache(@NotNull Map<?, ?> caches, @NotNull Location location) {
@@ -550,10 +555,10 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
 
     private static @NotNull StorageUnitAccessors createStorageAccessors(@NotNull Class<?> itemClass)
         throws ReflectiveOperationException {
-        final Method capacity = itemClass.getMethod("getCapacity");
+        final Method capacity = balanceGetter(itemClass, "getCapacity");
         final Method inputSlots = itemClass.getMethod("getInputSlots");
         final Method outputSlots = itemClass.getMethod("getOutputSlots");
-        if (!Number.class.isAssignableFrom(box(capacity.getReturnType()))) {
+        if (capacity == null || !Number.class.isAssignableFrom(box(capacity.getReturnType()))) {
             throw new NoSuchMethodException("getCapacity() does not return a number");
         }
         if (inputSlots.getReturnType() != int[].class || outputSlots.getReturnType() != int[].class) {
@@ -591,9 +596,17 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
         return new CacheAccessors(
             cacheClass,
             findPublicNoArgMethod(cacheClass, "getItemStack"),
-            findPublicNoArgMethod(cacheClass, "getAmount"),
-            findPublicNoArgMethod(cacheClass, "getLimit")
+            balanceGetter(cacheClass, "getAmount"),
+            balanceGetter(cacheClass, "getLimit")
         );
+    }
+
+    // Ten-tier Legacy keeps capped int getters for older clients. Other IE2 builds
+    // expose their full int or long balance under the original method name.
+    private static @Nullable Method balanceGetter(@NotNull Class<?> type, @NotNull String name) {
+        Method exact = findPublicNoArgMethod(type, name + "Long");
+        if (exact != null && box(exact.getReturnType()) == Long.class) return exact;
+        return findPublicNoArgMethod(type, name);
     }
 
     private static @Nullable Method findPublicNoArgMethod(@NotNull Class<?> type, @NotNull String name) {
@@ -643,6 +656,15 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
         throws ReflectiveOperationException {
         final Object value = invoke(method, target);
         return value instanceof int[] slots ? slots : null;
+    }
+
+    private static long inspectionBalance(@NotNull Method method, @NotNull Object target)
+        throws ReflectiveOperationException {
+        final Number value = invokeNumber(method, target);
+        if (value instanceof Integer || value instanceof Long) {
+            return value.longValue();
+        }
+        throw new ReflectiveOperationException(method.getName() + " did not return an int or long");
     }
 
     private static @NotNull Number invokeNumber(@NotNull Method method, @NotNull Object target)
@@ -720,6 +742,6 @@ public final class InfinityExpansion2Integration implements StorageAdapter {
     ) {
     }
 
-    private record StorageSnapshot(@Nullable ItemStack itemStack, int amount, int limit) {
+    private record StorageSnapshot(@Nullable ItemStack itemStack, long amount, long limit) {
     }
 }
